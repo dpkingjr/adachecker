@@ -1,16 +1,128 @@
 //! WCAG Scanner "List of pages" mode: scans a pasted list of URLs in the background and
 //! shows a summary row per page. Any finished page can be opened in the normal one-page view.
+//!
+//! With a depth above 1 the scan also follows links: depth 2 adds the pages each listed page
+//! links to, depth 3 the pages those link to, and so on. Only links to the same site are
+//! followed, each page is scanned once, and a run stops adding pages at `MAX_PAGES`.
 
 use crate::checks::{Level, Outcome, Severity, Version};
-use crate::links::{self, LinkRun, Parsed};
+use crate::links::{self, Parsed};
 use crate::scanner::{self, Report};
 use eframe::egui::{self, Color32, RichText};
 use egui_extras::{Column, TableBuilder};
-use std::sync::Arc;
+use std::collections::HashSet;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use url::Url;
 
 /// Pages scanned at once: enough to be quick, few enough not to hammer one site.
 pub const WORKERS: usize = 4;
+
+/// The deepest link-following the scanner offers (1 = only the pages given).
+pub const MAX_DEPTH: usize = 5;
+
+/// A run stops adding linked pages once it has this many, so a deep scan of a big site
+/// can't run away.
+pub const MAX_PAGES: usize = 500;
+
+/// One page of a run.
+pub struct Row {
+    pub url: String,
+    pub result: Option<ScanResult>,
+    /// 1 for a page that was given; 2 for a page linked from one of those, and so on.
+    pub depth: usize,
+    /// The row of the page this one was found on.
+    pub found_on: Option<usize>,
+}
+
+/// Scans pages on worker threads. Unlike `links::start_pool`, pages can be added while it
+/// runs, as scanned pages turn up links to follow.
+struct Crawl {
+    /// Dropped once no page is queued or being scanned, which lets the workers exit.
+    jobs: Option<Sender<(usize, String)>>,
+    rx: Receiver<(usize, ScanResult)>,
+    cancel: Arc<AtomicBool>,
+    /// Pages sent to the workers whose results haven't come back.
+    in_flight: usize,
+}
+
+impl Crawl {
+    fn new(version: Version, level: Level, notify: Arc<dyn Fn() + Send + Sync>) -> Crawl {
+        let (job_tx, job_rx) = channel::<(usize, String)>();
+        let job_rx = Arc::new(Mutex::new(job_rx));
+        let (tx, rx) = channel();
+        let cancel = Arc::new(AtomicBool::new(false));
+        for _ in 0..WORKERS {
+            let (job_rx, tx, cancel, notify) = (job_rx.clone(), tx.clone(), cancel.clone(), notify.clone());
+            std::thread::spawn(move || {
+                loop {
+                    let job = job_rx.lock().unwrap_or_else(|e| e.into_inner()).recv();
+                    let Ok((i, url)) = job else { break };
+                    // Once stopped, queued pages are skipped rather than scanned.
+                    if cancel.load(Ordering::Relaxed) {
+                        continue;
+                    }
+                    if tx.send((i, scanner::scan(&url, version, level))).is_err() {
+                        break;
+                    }
+                    notify();
+                }
+                // Let the UI see the run end.
+                drop(tx);
+                notify();
+            });
+        }
+        Crawl { jobs: Some(job_tx), rx, cancel, in_flight: 0 }
+    }
+
+    fn send(&mut self, i: usize, url: String) {
+        if let Some(jobs) = &self.jobs {
+            if jobs.send((i, url)).is_ok() {
+                self.in_flight += 1;
+            }
+        }
+    }
+
+    fn stop(&mut self) {
+        self.cancel.store(true, Ordering::Relaxed);
+        self.jobs = None;
+    }
+}
+
+/// A page address without its `#fragment`, for spotting pages already scanned.
+fn page_key(url: &str) -> String {
+    match scanner::normalize_url(url) {
+        Ok(mut u) => {
+            u.set_fragment(None);
+            u.to_string()
+        }
+        Err(_) => url.trim().to_string(),
+    }
+}
+
+/// The site a page belongs to: its host, ignoring a leading "www.".
+fn site_of(url: &str) -> Option<String> {
+    let host = Url::parse(url).ok()?.host_str()?.to_ascii_lowercase();
+    Some(host.strip_prefix("www.").map(str::to_string).unwrap_or(host))
+}
+
+/// False for links that are plainly files rather than web pages (documents, images, media,
+/// archives), which aren't worth fetching to find out.
+fn looks_like_page(url: &str) -> bool {
+    let Ok(u) = Url::parse(url) else { return false };
+    let last = u.path().rsplit('/').next().unwrap_or("");
+    let Some((_, ext)) = last.rsplit_once('.') else { return true };
+    !matches!(
+        ext.to_ascii_lowercase().as_str(),
+        "pdf" | "doc" | "docx" | "xls" | "xlsx" | "ppt" | "pptx" | "csv" | "txt" | "rtf" | "odt" | "ods" | "odp"
+            | "jpg" | "jpeg" | "png" | "gif" | "svg" | "webp" | "bmp" | "ico" | "tif" | "tiff"
+            | "mp3" | "mp4" | "m4a" | "m4v" | "mov" | "avi" | "wav" | "webm" | "ogg"
+            | "zip" | "gz" | "tar" | "rar" | "7z" | "dmg" | "exe" | "msi" | "pkg"
+            | "css" | "js" | "json" | "xml" | "rss" | "ics" | "vcf" | "epub"
+    )
+}
 
 pub type ScanResult = Result<Report, String>;
 
@@ -41,8 +153,14 @@ pub struct BatchScan {
     input: String,
     parsed: Parsed,
     /// The pages of the current/last run, with results as they arrive.
-    pub rows: Vec<(String, Option<ScanResult>)>,
-    run: Option<LinkRun<ScanResult>>,
+    pub rows: Vec<Row>,
+    run: Option<Crawl>,
+    /// How deep the current/last run follows links (1 = only the pages given).
+    max_depth: usize,
+    /// Pages already in `rows`, by `page_key`, including where they redirected to.
+    seen: HashSet<String>,
+    /// The run reached `MAX_PAGES` and stopped adding linked pages.
+    capped: bool,
     started: Option<Instant>,
     took: Option<Duration>,
     stopping: bool,
@@ -102,16 +220,28 @@ impl BatchScan {
         std::mem::take(&mut self.autostart)
     }
 
-    pub fn start(&mut self, version: Version, level: Level, ctx: &egui::Context) {
+    /// Scans the pasted pages, following links `depth - 1` levels deep.
+    pub fn start(&mut self, version: Version, level: Level, depth: usize, ctx: &egui::Context) {
+        let ctx = ctx.clone();
+        self.start_run(version, level, depth, Arc::new(move || ctx.request_repaint()));
+    }
+
+    fn start_run(&mut self, version: Version, level: Level, depth: usize, notify: Arc<dyn Fn() + Send + Sync>) {
         if self.is_running() || self.parsed.links.is_empty() {
             return;
         }
-        let urls = self.parsed.links.clone();
-        self.rows = urls.iter().map(|u| (u.clone(), None)).collect();
-        let ctx = ctx.clone();
-        self.run = Some(links::start_pool(urls, WORKERS, Arc::new(move || ctx.request_repaint()), move |_client, url| {
-            scanner::scan(url, version, level)
-        }));
+        let mut run = Crawl::new(version, level, notify);
+        self.rows.clear();
+        self.seen.clear();
+        self.capped = false;
+        self.max_depth = depth.clamp(1, MAX_DEPTH);
+        for url in self.parsed.links.clone() {
+            if self.seen.insert(page_key(&url)) {
+                run.send(self.rows.len(), url.clone());
+                self.rows.push(Row { url, result: None, depth: 1, found_on: None });
+            }
+        }
+        self.run = Some(run);
         self.started = Some(Instant::now());
         self.took = None;
         self.stopping = false;
@@ -119,35 +249,81 @@ impl BatchScan {
         self.copied = false;
     }
 
-    /// Collects finished scans; called every frame whichever view is shown.
+    /// Collects finished scans and queues the pages they link to; called every frame
+    /// whichever view is shown.
     pub fn poll(&mut self) {
-        let Some(run) = &self.run else { return };
+        let Some(run) = &mut self.run else { return };
+        let mut arrived = Vec::new();
         let finished = loop {
             match run.rx.try_recv() {
-                Ok((i, result)) => {
-                    if let Some(row) = self.rows.get_mut(i) {
-                        row.1 = Some(result);
-                    }
-                }
+                Ok(x) => arrived.push(x),
                 Err(std::sync::mpsc::TryRecvError::Empty) => break false,
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => break true,
             }
         };
+        run.in_flight -= arrived.len();
+        for (i, result) in arrived {
+            if let Ok(r) = &result {
+                self.seen.insert(page_key(&r.final_url));
+            }
+            if let Some(row) = self.rows.get_mut(i) {
+                row.result = Some(result);
+            }
+            self.follow_links(i);
+        }
+        let Some(run) = &mut self.run else { return };
+        if run.in_flight == 0 {
+            // Nothing left to scan or to find: let the workers finish.
+            run.jobs = None;
+        }
         if finished {
             self.took = self.started.map(|s| s.elapsed());
             self.run = None;
         }
     }
 
+    /// Queues the same-site pages that page `i` links to, if the run goes that deep.
+    fn follow_links(&mut self, i: usize) {
+        let Some(row) = self.rows.get(i) else { return };
+        if row.depth >= self.max_depth || self.stopping {
+            return;
+        }
+        let Some(Ok(report)) = &row.result else { return };
+        let Some(site) = site_of(&report.final_url) else { return };
+        let mut found = Vec::new();
+        for link in &report.links {
+            // `local_anchor` is set for links to this same page.
+            if link.local_anchor.is_some() || site_of(&link.url).as_ref() != Some(&site) || !looks_like_page(&link.url) {
+                continue;
+            }
+            let key = page_key(&link.url);
+            if self.seen.contains(&key) {
+                continue;
+            }
+            if self.rows.len() + found.len() >= MAX_PAGES {
+                self.capped = true;
+                break;
+            }
+            self.seen.insert(key.clone());
+            found.push(key);
+        }
+        let depth = row.depth + 1;
+        let Some(run) = &mut self.run else { return };
+        for url in found {
+            run.send(self.rows.len(), url.clone());
+            self.rows.push(Row { url, result: None, depth, found_on: Some(i) });
+        }
+    }
+
     fn stop(&mut self) {
-        if let Some(run) = &self.run {
-            run.cancel();
+        if let Some(run) = &mut self.run {
+            run.stop();
             self.stopping = true;
         }
     }
 
     pub fn report(&self, i: usize) -> Option<&Report> {
-        self.rows.get(i).and_then(|(_, r)| r.as_ref()).and_then(|r| r.as_ref().ok())
+        self.rows.get(i).and_then(|r| r.result.as_ref()).and_then(|r| r.as_ref().ok())
     }
 
     pub fn len(&self) -> usize {
@@ -156,8 +332,9 @@ impl BatchScan {
 
     /// CSV of the results, one line per page.
     pub fn to_csv(&self) -> String {
-        let mut out = String::from("url,result,failed_criteria,needs_review,errors,warnings,page_title,final_url,wcag,error\n");
-        for (url, row) in &self.rows {
+        let mut out = String::from("url,result,failed_criteria,needs_review,errors,warnings,page_title,final_url,wcag,depth,found_on,error\n");
+        for Row { url, result: row, depth, found_on } in &self.rows {
+            let found_on = found_on.and_then(|j| self.rows.get(j)).map(|r| links::csv(&r.url)).unwrap_or_default();
             let result = match page_result(row) {
                 PageResult::Queued => "not scanned",
                 PageResult::Fails => "fails",
@@ -176,11 +353,13 @@ impl BatchScan {
                     links::csv(r.page_title.as_deref().unwrap_or("")),
                     links::csv(&r.final_url),
                     format!("{} {}", r.version, r.level),
+                    depth.to_string(),
+                    found_on,
                     String::new(),
                 ]
                 .join(","),
-                Some(Err(e)) => format!("{},{result},,,,,,,,{}", links::csv(url), links::csv(e)),
-                None => format!("{},{result},,,,,,,,", links::csv(url)),
+                Some(Err(e)) => format!("{},{result},,,,,,,,{depth},{found_on},{}", links::csv(url), links::csv(e)),
+                None => format!("{},{result},,,,,,,,{depth},{found_on},", links::csv(url)),
             };
             out.push_str(&line);
             out.push('\n');
@@ -189,14 +368,14 @@ impl BatchScan {
     }
 
     /// The list view: the URL list on the left, results on the right.
-    pub fn ui(&mut self, ui: &mut egui::Ui, version: Version, level: Level) -> Option<Action> {
+    pub fn ui(&mut self, ui: &mut egui::Ui, version: Version, level: Level, depth: usize) -> Option<Action> {
         let mut action = None;
         egui::Panel::left("batch-input")
             .resizable(true)
             .default_size(380.0)
             .min_size(260.0)
             .show(ui, |ui| {
-                if self.input_pane(ui, version, level) {
+                if self.input_pane(ui, version, level, depth) {
                     action = Some(Action::Start);
                 }
             });
@@ -209,7 +388,7 @@ impl BatchScan {
     }
 
     /// Returns true if "Scan N pages" was pressed.
-    fn input_pane(&mut self, ui: &mut egui::Ui, version: Version, level: Level) -> bool {
+    fn input_pane(&mut self, ui: &mut egui::Ui, version: Version, level: Level, depth: usize) -> bool {
         let c = colors(ui.visuals().dark_mode);
         let mut start = false;
         ui.add_space(6.0);
@@ -220,7 +399,7 @@ impl BatchScan {
             let label = if n == 1 { "Scan 1 page".to_string() } else { format!("Scan {n} pages") };
             if ui
                 .add_enabled(!self.is_running() && n > 0, egui::Button::new(RichText::new(label).strong()))
-                .on_hover_text(format!("Scan each page for WCAG {version} Level {level} ({WORKERS} at a time)"))
+                .on_hover_text(format!("Scan each page for WCAG {version} Level {level} ({WORKERS} at a time). {}", depth_text(depth)))
                 .on_disabled_hover_text(if n == 0 { "Paste some page addresses first" } else { "A scan is already running" })
                 .clicked()
             {
@@ -278,11 +457,11 @@ impl BatchScan {
             return None;
         }
         if let Some((v, l)) = self.scanned_as {
-            ui.label(RichText::new(format!("WCAG {v} Level {l}")).small().color(c.muted));
+            ui.label(RichText::new(format!("WCAG {v} Level {l} · {}", depth_text(self.max_depth))).small().color(c.muted));
         }
         ui.add_space(4.0);
 
-        let results: Vec<PageResult> = self.rows.iter().map(|(_, r)| page_result(r)).collect();
+        let results: Vec<PageResult> = self.rows.iter().map(|r| page_result(&r.result)).collect();
         let count = |p: PageResult| results.iter().filter(|r| **r == p).count();
         let total = self.rows.len();
         let done = total - count(PageResult::Queued);
@@ -296,11 +475,20 @@ impl BatchScan {
             ui.label(RichText::new(format!("✖ Couldn't scan {}", count(PageResult::Error))).color(c.fail).strong());
         });
         if self.is_running() {
-            let text = if self.stopping { format!("Stopping… {done} of {total}") } else { format!("{done} of {total} pages scanned") };
+            let text = if self.stopping {
+                format!("Stopping… {done} of {total}")
+            } else if self.max_depth > 1 {
+                format!("{done} of {total} pages scanned (more may be found)")
+            } else {
+                format!("{done} of {total} pages scanned")
+            };
             ui.add(egui::ProgressBar::new(done as f32 / total.max(1) as f32).text(text));
         } else if let Some(t) = self.took {
             let note = if done < total { format!("Stopped after {done} of {total} pages") } else { format!("Scanned {total} page(s)") };
             ui.label(RichText::new(format!("{note} in {:.1}s", t.as_secs_f64())).small().color(c.muted));
+        }
+        if self.capped {
+            ui.label(RichText::new(format!("⚠ Stopped following links at {MAX_PAGES} pages.")).small().color(c.review));
         }
         ui.horizontal(|ui| {
             ui.checkbox(&mut self.only_problems, "Only pages with problems");
@@ -328,14 +516,20 @@ impl BatchScan {
 
         let mut clicked = None;
         let row_h = ui.text_style_height(&egui::TextStyle::Body) + 8.0;
-        TableBuilder::new(ui)
+        // The Depth column only matters when links were followed.
+        let deep = self.max_depth > 1;
+        let mut table = TableBuilder::new(ui)
             .id_salt("batch-results")
             .striped(true)
             .resizable(true)
             .sense(egui::Sense::click())
             .auto_shrink([false, false])
             .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
-            .column(Column::exact(36.0))
+            .column(Column::exact(36.0));
+        if deep {
+            table = table.column(Column::initial(52.0).at_least(44.0));
+        }
+        table
             .column(Column::initial(130.0).at_least(100.0))
             .column(Column::initial(70.0).at_least(56.0))
             .column(Column::initial(70.0).at_least(56.0))
@@ -343,15 +537,14 @@ impl BatchScan {
             .column(Column::initial(220.0).at_least(100.0).clip(true))
             .column(Column::remainder().at_least(160.0).clip(true))
             .header(row_h + 2.0, |mut h| {
-                for (title, hover) in [
-                    ("#", ""),
-                    ("Result", ""),
+                let depth_header = deep.then_some(("Depth", "1 = a page you listed; 2 = linked from one of those; and so on"));
+                for (title, hover) in [Some(("#", "")), depth_header, Some(("Result", ""))].into_iter().flatten().chain([
                     ("Failed", "WCAG criteria failed"),
                     ("Errors", "Error findings"),
                     ("Warnings", "Warning findings (need review)"),
                     ("Page title", ""),
                     ("Address", ""),
-                ] {
+                ]) {
                     h.col(|ui| {
                         let r = ui.strong(title);
                         if !hover.is_empty() {
@@ -363,7 +556,7 @@ impl BatchScan {
             .body(|body| {
                 body.rows(row_h, shown.len(), |mut row| {
                     let i = shown[row.index()];
-                    let (url, result) = &self.rows[i];
+                    let Row { url, result, depth, found_on } = &self.rows[i];
                     let (tag, color) = match results[i] {
                         PageResult::Queued => (if self.is_running() { "… Scanning" } else { "Not scanned" }, c.muted),
                         PageResult::Fails => ("✖ Fails", c.fail),
@@ -374,6 +567,11 @@ impl BatchScan {
                     row.col(|ui| {
                         ui.add(egui::Label::new(RichText::new((i + 1).to_string()).color(c.muted)).selectable(false));
                     });
+                    if deep {
+                        row.col(|ui| {
+                            ui.add(egui::Label::new(depth.to_string()).selectable(false));
+                        });
+                    }
                     row.col(|ui| {
                         ui.add(egui::Label::new(RichText::new(tag).color(color).strong()).selectable(false));
                     });
@@ -398,7 +596,11 @@ impl BatchScan {
                         };
                     });
                     row.col(|ui| {
-                        ui.add(egui::Label::new(RichText::new(url).color(c.muted)).truncate().selectable(false)).on_hover_text(url);
+                        let hover = match found_on.and_then(|j| self.rows.get(j)) {
+                            Some(parent) => format!("{url}\nFound on: {}", parent.url),
+                            None => url.clone(),
+                        };
+                        ui.add(egui::Label::new(RichText::new(url).color(c.muted)).truncate().selectable(false)).on_hover_text(hover);
                     });
                     if row.response().clicked() && report.is_some() {
                         clicked = Some(i);
@@ -409,9 +611,27 @@ impl BatchScan {
     }
 }
 
+/// Describes a link-following depth, for hover text and the results header.
+pub fn depth_text(depth: usize) -> String {
+    match depth {
+        0 | 1 => "Depth 1: only these pages".to_string(),
+        2 => "Depth 2: also the pages they link to on the same site".to_string(),
+        n => format!("Depth {n}: also same-site pages up to {} links away", n - 1),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn run_to_end(b: &mut BatchScan) {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while b.is_running() && Instant::now() < deadline {
+            b.poll();
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!b.is_running(), "run did not finish");
+    }
 
     #[test]
     fn scans_a_list_of_local_pages() {
@@ -421,17 +641,14 @@ mod tests {
         let bad = dir.join("bad.html");
         std::fs::write(&good, r##"<html lang="en"><head><title>Good</title></head><body><a href="#main">Skip</a><main id="main"><h1>Hi</h1></main></body></html>"##).unwrap();
         std::fs::write(&bad, "<html><body><img src=a.png></body></html>").unwrap();
-        // The worker pool takes any address the scanner accepts, including local files.
-        let urls = vec![good.display().to_string(), bad.display().to_string(), dir.join("missing.html").display().to_string()];
-        let run = links::start_pool(urls.clone(), WORKERS, Arc::new(|| {}), |_c, u| scanner::scan(u, Version::V2_1, Level::AA));
-        let mut b = BatchScan { rows: urls.iter().map(|u| (u.clone(), None)).collect(), run: Some(run), ..Default::default() };
-        let deadline = Instant::now() + Duration::from_secs(20);
-        while b.is_running() && Instant::now() < deadline {
-            b.poll();
-            std::thread::sleep(Duration::from_millis(20));
-        }
+        // The scanner accepts local files too.
+        let urls = [good.display().to_string(), bad.display().to_string(), dir.join("missing.html").display().to_string()];
+        let mut b = BatchScan::default();
+        b.parsed = Parsed { links: urls.to_vec(), ..Default::default() };
+        b.start_run(Version::V2_1, Level::AA, 1, Arc::new(|| {}));
+        run_to_end(&mut b);
         std::fs::remove_dir_all(&dir).ok();
-        let results: Vec<PageResult> = b.rows.iter().map(|(_, r)| page_result(r)).collect();
+        let results: Vec<PageResult> = b.rows.iter().map(|r| page_result(&r.result)).collect();
         assert!(matches!(results[0], PageResult::Passes | PageResult::Review), "good page has no failures: {:?}", results[0]);
         assert_eq!(results[1], PageResult::Fails);
         assert_eq!(results[2], PageResult::Error, "a page that can't be read is reported, not dropped");
@@ -441,5 +658,61 @@ mod tests {
         assert_eq!(csv.lines().count(), 4);
         assert!(csv.lines().nth(2).unwrap().contains(",fails,"), "{csv}");
         assert!(csv.lines().nth(3).unwrap().contains(",error,"), "{csv}");
+    }
+
+    /// Serves a few linked pages on localhost: / → a, b; a → c, b, and an off-site page and a PDF.
+    fn serve_site() -> String {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { continue };
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let path = req.split_whitespace().nth(1).unwrap_or("/").to_string();
+                let body = match path.as_str() {
+                    "/" => r#"<a href="/a">A</a> <a href="/b#part">B</a> <a href="/">Home</a>"#,
+                    "/a" => r#"<a href="/c">C</a> <a href="/b">B</a> <a href="https://other.example/">Off</a> <a href="/file.pdf">PDF</a>"#,
+                    "/b" | "/c" => "<p>Leaf</p>",
+                    _ => "",
+                };
+                let page = format!("<html lang=en><head><title>{path}</title></head><body>{body}</body></html>");
+                let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{page}", page.len());
+            }
+        });
+        base
+    }
+
+    fn crawl(base: &str, depth: usize) -> Vec<(String, usize)> {
+        let mut b = BatchScan::default();
+        b.parsed = Parsed { links: vec![format!("{base}/")], ..Default::default() };
+        b.start_run(Version::V2_1, Level::AA, depth, Arc::new(|| {}));
+        run_to_end(&mut b);
+        assert!(b.rows.iter().all(|r| page_result(&r.result) != PageResult::Error), "all pages load");
+        let mut got: Vec<(String, usize)> = b.rows.iter().map(|r| (r.url.trim_start_matches(base).to_string(), r.depth)).collect();
+        got.sort();
+        got
+    }
+
+    #[test]
+    fn follows_same_site_links_to_the_chosen_depth() {
+        let base = serve_site();
+        assert_eq!(crawl(&base, 1), [("/".to_string(), 1)]);
+        assert_eq!(crawl(&base, 2), [("/".to_string(), 1), ("/a".to_string(), 2), ("/b".to_string(), 2)], "fragments ignored, no repeats");
+        assert_eq!(
+            crawl(&base, 3),
+            [("/".to_string(), 1), ("/a".to_string(), 2), ("/b".to_string(), 2), ("/c".to_string(), 3)],
+            "off-site pages and files are not followed"
+        );
+    }
+
+    #[test]
+    fn link_filters() {
+        assert_eq!(site_of("https://www.Example.com/x"), site_of("http://example.com/"));
+        assert!(looks_like_page("https://e.com/about") && looks_like_page("https://e.com/page.html") && looks_like_page("https://e.com/x.php?y=1"));
+        assert!(!looks_like_page("https://e.com/report.PDF") && !looks_like_page("https://e.com/img/logo.png"));
+        assert_eq!(page_key("https://e.com/a#top"), page_key("https://e.com/a"));
     }
 }

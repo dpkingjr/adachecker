@@ -28,6 +28,8 @@ const SORTSITE_LAST_FILE_KEY: &str = "sortsite.last_file";
 
 /// Settings-file key for the WCAG Scanner's "Check links" toggle.
 const CHECK_LINKS_KEY: &str = "accessibility.check_links";
+/// Settings-file key for the WCAG Scanner's link-following depth.
+const SCAN_DEPTH_KEY: &str = "accessibility.depth";
 use std::sync::mpsc::{channel, Receiver};
 
 fn main() -> eframe::Result<()> {
@@ -35,7 +37,10 @@ fn main() -> eframe::Result<()> {
         viewport: egui::ViewportBuilder::default()
             .with_title("ADA Checker")
             .with_inner_size([1500.0, 900.0])
-            .with_min_inner_size([1000.0, 520.0]),
+            .with_min_inner_size([1000.0, 520.0])
+            // An empty icon stops eframe from swapping the bundle's Dock icon
+            // (AppIcon.icns) for its default egui logo at runtime.
+            .with_icon(egui::IconData::default()),
         // Only explicitly saved settings persist (see `App::save`), not window geometry.
         persist_window: false,
         ..Default::default()
@@ -48,6 +53,9 @@ fn main() -> eframe::Result<()> {
             // Restore saved settings.
             if let Some(side) = cc.storage.and_then(|s| s.get_string(DETAILS_SIDE_KEY)).and_then(|v| DetailsSide::parse(&v)) {
                 app.sortsite.set_details_side(side);
+            }
+            if let Some(d) = cc.storage.and_then(|s| s.get_string(SCAN_DEPTH_KEY)).and_then(|v| v.parse::<usize>().ok()) {
+                app.depth = d.clamp(1, batch::MAX_DEPTH);
             }
             if let Some(v) = cc.storage.and_then(|s| s.get_string(CHECK_LINKS_KEY)) {
                 app.check_links = app.check_links || v == "true";
@@ -153,6 +161,9 @@ struct App {
     /// "Check links" toggle: check every link on the scanned page (saved between runs).
     check_links: bool,
     check_links_changed: bool,
+    /// How many links deep a scan goes: 1 = only the page(s) given (saved between runs).
+    depth: usize,
+    depth_changed: bool,
     /// Background check of the page's link addresses (each address once).
     link_run: Option<links::LinkRun<links::CheckedLink>>,
     link_urls: Vec<String>,
@@ -273,6 +284,8 @@ impl Default for App {
             // Debug builds only: ADA_CHECK_LINKS=1 turns the toggle on (without saving it).
             check_links: cfg!(debug_assertions) && std::env::var_os("ADA_CHECK_LINKS").is_some(),
             check_links_changed: false,
+            depth: 1,
+            depth_changed: false,
             link_run: None,
             link_urls: Vec::new(),
             link_results: Vec::new(),
@@ -747,11 +760,40 @@ impl App {
                 .response
                 .labelled_by(lvl_label.id);
 
+            let depth_label = ui.label("Depth:");
+            let before = self.depth;
+            egui::ComboBox::from_id_salt("scan-depth")
+                .selected_text(self.depth.to_string())
+                .width(40.0)
+                .show_ui(ui, |ui| {
+                    for d in 1..=batch::MAX_DEPTH {
+                        let desc = match d {
+                            1 => "1 — this page only".to_string(),
+                            2 => "2 — and the pages it links to".to_string(),
+                            n => format!("{n} — and pages up to {} links away", n - 1),
+                        };
+                        ui.selectable_value(&mut self.depth, d, desc);
+                    }
+                })
+                .response
+                .labelled_by(depth_label.id)
+                .on_hover_text(format!(
+                    "How many links deep to scan. Only links to the same site are followed, each page is scanned once, \
+                     and at most {} pages are scanned. Above 1, results are shown as a list of pages.",
+                    batch::MAX_PAGES
+                ));
+            if self.depth != before {
+                self.depth_changed = true;
+            }
+
             if single {
-                let scan_btn = ui.add_enabled(
-                    !scanning && !self.url.trim().is_empty(),
-                    egui::Button::new(RichText::new("  Scan  ").strong()),
-                );
+                let list_busy = self.depth > 1 && self.batch.is_running();
+                let scan_btn = ui
+                    .add_enabled(
+                        !scanning && !list_busy && !self.url.trim().is_empty(),
+                        egui::Button::new(RichText::new("  Scan  ").strong()),
+                    )
+                    .on_disabled_hover_text(if scanning || list_busy { "A scan is already running" } else { "Enter a URL first" });
                 if scan_btn.clicked() {
                     trigger = true;
                 }
@@ -778,7 +820,16 @@ impl App {
             }
         });
         if trigger && !self.url.trim().is_empty() {
-            self.start_scan(ui.ctx());
+            if self.depth > 1 {
+                // Following links scans many pages: run it as a list starting from this page.
+                if !self.batch.is_running() {
+                    self.batch.load(self.url.trim().to_string(), true);
+                    self.scan_mode = ScanMode::List;
+                    self.viewing_batch = None;
+                }
+            } else {
+                self.start_scan(ui.ctx());
+            }
         }
         ui.add_space(6.0);
     }
@@ -1181,8 +1232,8 @@ impl App {
             // The list view: the pasted pages and a summary row per page.
             egui::Panel::top("controls").show(ui, |ui| self.controls(ui));
             self.preview.hide();
-            match self.batch.ui(ui, self.version, self.level) {
-                Some(batch::Action::Start) => self.batch.start(self.version, self.level, ui.ctx()),
+            match self.batch.ui(ui, self.version, self.level, self.depth) {
+                Some(batch::Action::Start) => self.batch.start(self.version, self.level, self.depth, ui.ctx()),
                 Some(batch::Action::Open(i)) => self.open_batch_report(i, ui.ctx()),
                 None => {}
             }
@@ -1296,7 +1347,7 @@ impl eframe::App for App {
         self.poll(ui.ctx());
         self.batch.poll();
         if self.batch.take_autostart() {
-            self.batch.start(self.version, self.level, ui.ctx());
+            self.batch.start(self.version, self.level, self.depth, ui.ctx());
         }
         if let Some(i) = self.debug_open_batch {
             if self.batch.report(i).is_some() {
@@ -1342,6 +1393,12 @@ impl eframe::App for App {
         if std::mem::take(&mut self.check_links_changed) {
             if let Some(storage) = frame.storage_mut() {
                 storage.set_string(CHECK_LINKS_KEY, self.check_links.to_string());
+                storage.flush();
+            }
+        }
+        if std::mem::take(&mut self.depth_changed) {
+            if let Some(storage) = frame.storage_mut() {
+                storage.set_string(SCAN_DEPTH_KEY, self.depth.to_string());
                 storage.flush();
             }
         }

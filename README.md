@@ -47,6 +47,12 @@ Choose **Scan: List of pages** at the top of the WCAG Scanner to scan many pages
   - **Page title** and **Address**
 
   **Only pages with problems** filters the table, and **Copy as CSV** copies one line per page for a spreadsheet.
+- **Depth:** the **Depth** menu next to **Level** sets how many links deep to scan, in both modes. **1** scans only the pages given; **2** also scans the pages they link to; **3** goes one link further, and so on up to 5.
+  - Only links to the same site are followed (`www.` is ignored), and each page is scanned once.
+  - Links to files such as PDFs, images and documents are skipped.
+  - A run stops adding pages at 500.
+  - In **One page** mode with a depth above 1, **Scan** switches to the list view, with the page as the starting point.
+  - The table gets a **Depth** column, and hovering an address shows the page it was found on. The CSV gains `depth` and `found_on` columns.
 - **Click a page** to open its full results in the normal one-page view, with the page preview, HTML source, Links tab and link checking. **← Back to list** returns to the table, and the list and its results are kept while you switch between views.
 
 ## Links on the page
