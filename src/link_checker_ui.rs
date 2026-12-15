@@ -146,21 +146,21 @@ impl LinkChecker {
             let label = if n == 1 { "Check 1 link".to_string() } else { format!("Check {n} links") };
             let can_start = !self.is_running() && n > 0;
             if ui
-                .add_enabled(can_start, egui::Button::new(RichText::new(label).strong()))
+                .add_enabled(can_start, crate::icons::button(crate::icons::LINK, &label).strong())
                 .on_disabled_hover_text(if n == 0 { "Paste some links first" } else { "A check is already running" })
                 .clicked()
             {
                 self.start(ui.ctx());
             }
             if self.is_running() {
-                if ui.button("Stop").clicked() {
+                if ui.add(crate::icons::button(crate::icons::STOP, "Stop")).clicked() {
                     if let Some(run) = &self.run {
                         run.cancel();
                     }
                     self.cancelled = true;
                 }
                 ui.spinner();
-            } else if ui.add_enabled(!self.input.is_empty(), egui::Button::new("Clear")).clicked() {
+            } else if ui.add_enabled(!self.input.is_empty(), crate::icons::button(crate::icons::BROOM, "Clear")).clicked() {
                 self.input.clear();
                 self.parsed = Parsed::default();
             }
@@ -240,7 +240,7 @@ impl LinkChecker {
             ui.checkbox(&mut self.only_problems, "Show only problems");
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui
-                    .button(if self.copied { "Copied ✔" } else { "Copy as CSV" })
+                    .add(if self.copied { crate::icons::button(crate::icons::CHECK, "Copied") } else { crate::icons::button(crate::icons::COPY, "Copy as CSV") })
                     .on_hover_text("Copy the results as CSV for a spreadsheet")
                     .clicked()
                 {

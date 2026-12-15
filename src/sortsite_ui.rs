@@ -726,13 +726,13 @@ impl SortsiteEval {
             ui.label(format!("Your status and note changes to “{}” haven't been saved.", wb.file_name()));
             ui.add_space(10.0);
             ui.horizontal(|ui| {
-                if can_save && ui.button(RichText::new(format!("Save as {target_name} and close")).strong()).clicked() {
+                if can_save && ui.add(crate::icons::button(crate::icons::FLOPPY_DISK, &format!("Save as {target_name} and close")).strong()).clicked() {
                     save = true;
                 }
-                if ui.button("Close without saving").clicked() {
+                if ui.add(crate::icons::button(crate::icons::TRASH, "Close without saving")).clicked() {
                     discard = true;
                 }
-                if ui.button("Cancel").clicked() {
+                if ui.add(crate::icons::button(crate::icons::ARROW_U_UP_LEFT, "Cancel")).clicked() {
                     cancel = true;
                 }
             });
@@ -1030,10 +1030,10 @@ impl SortsiteEval {
             }
             ui.add_space(10.0);
             ui.horizontal(|ui| {
-                if ui.button(RichText::new(format!("Save as {target_name}")).strong()).clicked() {
+                if ui.add(crate::icons::button(crate::icons::FLOPPY_DISK, &format!("Save as {target_name}")).strong()).clicked() {
                     accept = true;
                 }
-                if ui.button("Not now").on_hover_text("Keep the changes only while the file is open. You can save later.").clicked() {
+                if ui.add(crate::icons::button(crate::icons::CLOCK, "Not now")).on_hover_text("Keep the changes only while the file is open. You can save later.").clicked() {
                     decline = true;
                 }
             });
@@ -1056,7 +1056,7 @@ impl SortsiteEval {
         egui::Panel::top("sortsite-tabs").show(ui, |ui| {
             ui.add_space(6.0);
             ui.horizontal(|ui| {
-                if ui.selectable_label(tab == Tab::File, RichText::new("Open file").strong()).clicked() {
+                if ui.add(crate::icons::tab(tab == Tab::File, crate::icons::FOLDER_OPEN, "Open file")).clicked() {
                     self.tab = Tab::File;
                 }
                 let sheets_label = match &wb {
@@ -1065,7 +1065,7 @@ impl SortsiteEval {
                 };
                 ui.add_enabled_ui(wb.is_some(), |ui| {
                     if ui
-                        .selectable_label(tab == Tab::Sheets, RichText::new(sheets_label).strong())
+                        .add(crate::icons::tab(tab == Tab::Sheets, crate::icons::TABLE, &sheets_label))
                         .on_disabled_hover_text("Open a spreadsheet first")
                         .clicked()
                     {
@@ -1074,7 +1074,7 @@ impl SortsiteEval {
                 });
                 if wb.is_some() {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.button("Close spreadsheet").on_hover_text("Close this spreadsheet (your saved changes stay in its file)").clicked() {
+                        if ui.add(crate::icons::button(crate::icons::X, "Close spreadsheet")).on_hover_text("Close this spreadsheet (your saved changes stay in its file)").clicked() {
                             close_clicked = true;
                         }
                     });
@@ -1110,7 +1110,7 @@ impl SortsiteEval {
         ui.horizontal(|ui| {
             let busy = self.loading.is_some();
             if ui
-                .add_enabled(!busy, egui::Button::new(RichText::new("Browse for Excel spreadsheet…").strong()).min_size(egui::vec2(0.0, 30.0)))
+                .add_enabled(!busy, crate::icons::button(crate::icons::FOLDER_OPEN, "Browse for Excel spreadsheet…").strong().min_height(30.0))
                 .on_hover_text(format!("Supported: {}", spreadsheet::EXTENSIONS.join(", ")))
                 .clicked()
             {
@@ -1163,7 +1163,7 @@ impl SortsiteEval {
             ui.end_row();
         });
         ui.add_space(8.0);
-        if ui.button("View worksheets").clicked() {
+        if ui.add(crate::icons::button(crate::icons::TABLE, "View worksheets")).clicked() {
             self.tab = Tab::Sheets;
         }
         ui.add_space(10.0);
@@ -1206,7 +1206,7 @@ impl SortsiteEval {
                 if noted > 0 {
                     subtitle.push_str(&format!(" · {noted}\u{a0}{}", if noted == 1 { "note" } else { "notes" }));
                 }
-                let resp = crate::nav_tab(ui, self.selected == i, &sheet.name, &subtitle);
+                let resp = crate::nav_tab(ui, self.selected == i, crate::icons::TABLE, &sheet.name, &subtitle);
                 if resp.clicked() {
                     clicked = Some(i);
                 }
@@ -1259,13 +1259,13 @@ impl SortsiteEval {
                     ui.label("Saving…");
                     ui.spinner();
                 } else if let Some(Err(e)) = &self.last_save {
-                    if ui.button("Retry").clicked() {
+                    if ui.add(crate::icons::button(crate::icons::ARROW_CLOCKWISE, "Retry")).clicked() {
                         save_now = true;
                     }
                     ui.label(RichText::new(format!("Save failed: {e}")).color(red));
                 } else if self.unsaved && !self.autosave {
                     if ui
-                        .button(format!("Save as {target_name}"))
+                        .add(crate::icons::button(crate::icons::FLOPPY_DISK, &format!("Save as {target_name}")))
                         .on_hover_text("Save now, and after every later status change")
                         .clicked()
                     {
@@ -1273,7 +1273,7 @@ impl SortsiteEval {
                     }
                     ui.label(RichText::new("Unsaved changes").color(muted));
                 } else if let Some(Ok(path)) = &self.last_save {
-                    if ui.small_button("Show in Finder").clicked() {
+                    if ui.add(crate::icons::button(crate::icons::FOLDER_OPEN, "Show in Finder").small()).clicked() {
                         let _ = std::process::Command::new("open").arg("-R").arg(path).spawn();
                     }
                     ui.label(RichText::new(format!("✔ Saved to {target_name}")).color(green))
@@ -1314,7 +1314,7 @@ impl SortsiteEval {
             let lbl = ui.label("Filter rows:");
             ui.add(egui::TextEdit::singleline(&mut self.filter).hint_text("text to find in any column").desired_width(240.0))
                 .labelled_by(lbl.id);
-            if !self.filter.is_empty() && ui.small_button("✖").on_hover_text("Clear filter").clicked() {
+            if !self.filter.is_empty() && ui.add(crate::icons::button(crate::icons::X, "Clear filter").small().icon_only()).clicked() {
                 self.filter.clear();
             }
             ui.label(RichText::new(format!("Showing {} of {} rows", visible.len(), data_rows(sheet, header))).color(muted));
@@ -1372,7 +1372,7 @@ impl SortsiteEval {
                 ui.horizontal(|ui| {
                     ui.strong(format!("Row {}", sheet.first_row + r + 1));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.button("Close").on_hover_text("Hide the row details").clicked() {
+                        if ui.add(crate::icons::button(crate::icons::X, "Close")).on_hover_text("Hide the row details").clicked() {
                             close = true;
                         }
                         ui.separator();
@@ -1454,7 +1454,7 @@ impl SortsiteEval {
                     let is_page_field = |c: usize| page_url.as_ref().is_some_and(|(col, _)| *col == c);
                     let ada_button = |ui: &mut egui::Ui| -> bool {
                         let url = page_url.as_ref().map(|(_, u)| u.as_str()).unwrap_or("");
-                        ui.button(RichText::new("ADA Check").strong())
+                        ui.add(crate::icons::button(crate::icons::PERSON_ARMS_SPREAD, "ADA Check").strong())
                             .on_hover_text(format!(
                                 "Scan {url} in the WCAG Scanner, using the WCAG version and level selected there, and show the results."
                             ))
@@ -1462,7 +1462,7 @@ impl SortsiteEval {
                     };
                     let check_button = |ui: &mut egui::Ui| -> bool {
                         let running = matches!(check_view, Some(None));
-                        ui.add_enabled(!running, egui::Button::new(RichText::new("Check Link").strong()))
+                        ui.add_enabled(!running, crate::icons::button(crate::icons::LINK, "Check Link").strong())
                             .on_hover_text(format!(
                                 "Check whether {} works now, in the background. If it does, this row is marked Fixed.",
                                 link_url.as_deref().unwrap_or("")

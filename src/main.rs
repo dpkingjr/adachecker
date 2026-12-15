@@ -2,6 +2,7 @@ mod batch;
 mod checks;
 mod code_view;
 mod db;
+mod icons;
 mod link_checker_ui;
 mod links;
 mod pdf;
@@ -52,6 +53,7 @@ fn main() -> eframe::Result<()> {
         "ADA Checker",
         options,
         Box::new(|cc| {
+            icons::install(&cc.egui_ctx);
             let mut app = App::default();
             // Restore saved settings.
             if let Some(side) = cc.storage.and_then(|s| s.get_string(DETAILS_SIDE_KEY)).and_then(|v| DetailsSide::parse(&v)) {
@@ -357,7 +359,7 @@ pub fn save_notes(ui: &mut egui::Ui, saved: &Option<Result<i64, String>>, pdf: &
             Some(Ok(id)) => {
                 ui.label(RichText::new(format!("✔ Saved to the scan database (scan #{id})")).small().color(pal.muted));
                 if let Some(path) = db::default_path() {
-                    if ui.small_button("Show in Finder").on_hover_text(path.display().to_string()).clicked() {
+                    if ui.add(icons::button(icons::FOLDER_OPEN, "Show in Finder").small()).on_hover_text(path.display().to_string()).clicked() {
                         action = Some(FileAction::Reveal(path));
                     }
                 }
@@ -374,10 +376,10 @@ pub fn save_notes(ui: &mut egui::Ui, saved: &Option<Result<i64, String>>, pdf: &
             Some(Ok(path)) => {
                 let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                 ui.label(RichText::new(format!("✔ PDF saved: {name}")).small().color(pal.muted));
-                if ui.small_button("Open").clicked() {
+                if ui.add(icons::button(icons::ARROW_SQUARE_OUT, "Open").small()).clicked() {
                     action = Some(FileAction::Open(path.clone()));
                 }
-                if ui.small_button("Show in Finder").on_hover_text(path.display().to_string()).clicked() {
+                if ui.add(icons::button(icons::FOLDER_OPEN, "Show in Finder").small()).on_hover_text(path.display().to_string()).clicked() {
                     action = Some(FileAction::Reveal(path.clone()));
                 }
             }
@@ -634,7 +636,7 @@ impl App {
         let mut open = false;
         ui.horizontal(|ui| {
             ui.label(RichText::new(text).strong().color(color));
-            if !report.links.is_empty() && ui.small_button("Show links").clicked() {
+            if !report.links.is_empty() && ui.add(icons::button(icons::LINK, "Show links").small()).clicked() {
                 open = true;
             }
         });
@@ -675,7 +677,7 @@ impl App {
             let label = ui.label("Filter:");
             ui.add(egui::TextEdit::singleline(&mut self.link_filter).hint_text("link text or address").desired_width(240.0))
                 .labelled_by(label.id);
-            if !self.link_filter.is_empty() && ui.small_button("✖").on_hover_text("Clear filter").clicked() {
+            if !self.link_filter.is_empty() && ui.add(icons::button(icons::X, "Clear filter").small().icon_only()).clicked() {
                 self.link_filter.clear();
             }
             if started {
@@ -826,7 +828,7 @@ impl App {
         let mut back = false;
         ui.horizontal(|ui| {
             ui.label("Scan:");
-            if ui.selectable_label(self.scan_mode == ScanMode::Single, RichText::new("One page").strong()).clicked() {
+            if ui.add(icons::tab(self.scan_mode == ScanMode::Single, icons::FILE, "One page")).clicked() {
                 self.scan_mode = ScanMode::Single;
                 self.viewing_batch = None;
             }
@@ -834,13 +836,13 @@ impl App {
                 0 => "List of pages".to_string(),
                 n => format!("List of pages ({n})"),
             };
-            if ui.selectable_label(self.scan_mode == ScanMode::List, RichText::new(list_label).strong()).clicked() {
+            if ui.add(icons::tab(self.scan_mode == ScanMode::List, icons::LIST_BULLETS, &list_label)).clicked() {
                 self.scan_mode = ScanMode::List;
                 self.viewing_batch = None;
             }
             if let (ScanMode::List, Some(i)) = (self.scan_mode, self.viewing_batch) {
                 ui.separator();
-                if ui.button("← Back to list").clicked() {
+                if ui.add(icons::button(icons::ARROW_LEFT, "Back to list")).clicked() {
                     back = true;
                 }
                 ui.label(RichText::new(format!("Page {} of {}", i + 1, self.batch.len())).small());
@@ -945,7 +947,7 @@ impl App {
                 let scan_btn = ui
                     .add_enabled(
                         !scanning && !list_busy && !self.url.trim().is_empty(),
-                        egui::Button::new(RichText::new("  Scan  ").strong()),
+                        icons::button(icons::MAGNIFYING_GLASS, "Scan").strong(),
                     )
                     .on_disabled_hover_text(if scanning || list_busy { "A scan is already running" } else { "Enter a URL first" });
                 if scan_btn.clicked() {
@@ -1050,13 +1052,14 @@ impl App {
             ));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui
-                    .button("Save PDF report…")
+                    .add(icons::button(icons::FILE_PDF, "Save PDF report…"))
                     .on_hover_text("Save a PDF report of this page's results: failures, items to review and passed criteria")
                     .clicked()
                 {
                     save_pdf_clicked = true;
                 }
-                if ui.button(if self.copied { "Copied ✔" } else { "Copy report" }).clicked() {
+                let copy = if self.copied { icons::button(icons::CHECK, "Copied") } else { icons::button(icons::COPY, "Copy report") };
+                if ui.add(copy).clicked() {
                     ui.ctx().copy_text(text);
                     self.copied = true;
                 }
@@ -1188,12 +1191,12 @@ impl App {
         let tab = if has_source { self.side_tab } else { SideTab::Page };
         ui.add_space(4.0);
         ui.horizontal(|ui| {
-            if ui.selectable_label(tab == SideTab::Page, RichText::new("Page preview").strong()).clicked() {
+            if ui.add(icons::tab(tab == SideTab::Page, icons::BROWSER, "Page preview")).clicked() {
                 self.side_tab = SideTab::Page;
             }
             ui.add_enabled_ui(has_source, |ui| {
                 if ui
-                    .selectable_label(tab == SideTab::Source, RichText::new("HTML source").strong())
+                    .add(icons::tab(tab == SideTab::Source, icons::CODE, "HTML source"))
                     .on_disabled_hover_text("Available after a scan completes")
                     .clicked()
                 {
@@ -1204,7 +1207,7 @@ impl App {
                 ui.spinner();
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if tab == SideTab::Page && ui.button("Reload").clicked() {
+                if tab == SideTab::Page && ui.add(icons::button(icons::ARROW_CLOCKWISE, "Reload")).clicked() {
                     self.preview.reload();
                 }
                 if ui
@@ -1215,7 +1218,7 @@ impl App {
                     self.preview.set_markers_visible(self.show_all_marks);
                     self.code_view.set_marks_visible(self.show_all_marks);
                 }
-                if self.selected.is_some() && ui.button("Clear highlight").clicked() {
+                if self.selected.is_some() && ui.add(icons::button(icons::ERASER, "Clear highlight")).clicked() {
                     self.selected = None;
                     self.preview.clear_highlight();
                     self.code_view.clear();
@@ -1321,15 +1324,19 @@ impl App {
 }
 
 /// One entry in the left-hand navigation: a tab with a title and a short description.
-fn nav_tab(ui: &mut egui::Ui, selected: bool, title: &str, subtitle: &str) -> egui::Response {
+fn nav_tab(ui: &mut egui::Ui, selected: bool, icon: &str, title: &str, subtitle: &str) -> egui::Response {
     // Lay the text out first, wrapped to the box width, so the box grows to fit it.
     const PAD_X: f32 = 14.0;
     const PAD_Y: f32 = 9.0;
     const GAP: f32 = 4.0;
+    // The icon's column, left of the text.
+    const ICON_SIZE: f32 = 20.0;
+    const ICON_W: f32 = ICON_SIZE + 8.0;
     let width = ui.available_width();
-    let wrap = (width - PAD_X - 10.0).max(40.0);
-    let (title_galley, subtitle_galley) = ui.fonts_mut(|f| {
+    let wrap = (width - PAD_X - ICON_W - 10.0).max(40.0);
+    let (icon_galley, title_galley, subtitle_galley) = ui.fonts_mut(|f| {
         (
+            f.layout_no_wrap(icon.to_string(), egui::FontId::proportional(ICON_SIZE), egui::Color32::PLACEHOLDER),
             f.layout(title.to_string(), egui::FontId::proportional(15.0), egui::Color32::PLACEHOLDER, wrap),
             f.layout(subtitle.to_string(), egui::FontId::proportional(12.0), egui::Color32::PLACEHOLDER, wrap),
         )
@@ -1344,7 +1351,9 @@ fn nav_tab(ui: &mut egui::Ui, selected: bool, title: &str, subtitle: &str) -> eg
         painter.rect_filled(bar, 2.0, ui.visuals().selection.stroke.color);
     }
     let text = visuals.text_color();
-    let title_pos = rect.left_top() + egui::vec2(PAD_X, PAD_Y);
+    let icon_pos = egui::pos2(rect.left() + PAD_X, rect.center().y - icon_galley.size().y / 2.0);
+    painter.galley(icon_pos, icon_galley, text);
+    let title_pos = rect.left_top() + egui::vec2(PAD_X + ICON_W, PAD_Y);
     let subtitle_pos = title_pos + egui::vec2(0.0, title_galley.size().y + GAP);
     painter.galley(title_pos, title_galley, text);
     painter.galley(subtitle_pos, subtitle_galley, text);
@@ -1364,12 +1373,12 @@ impl App {
         ui.add_space(10.0);
         ui.separator();
         ui.add_space(6.0);
-        for (tool, title, subtitle) in [
-            (Tool::Sortsite, "Sortsite Eval", "Review a SortSite Excel report"),
-            (Tool::Accessibility, "WCAG Scanner", "Scan pages for WCAG issues"),
-            (Tool::Links, "Link Checker", "Find broken links in a list"),
+        for (tool, icon, title, subtitle) in [
+            (Tool::Sortsite, icons::FILE_XLS, "Sortsite Eval", "Review a SortSite Excel report"),
+            (Tool::Accessibility, icons::PERSON_ARMS_SPREAD, "WCAG Scanner", "Scan pages for WCAG issues"),
+            (Tool::Links, icons::LINK_BREAK, "Link Checker", "Find broken links in a list"),
         ] {
-            if nav_tab(ui, self.tool == tool, title, subtitle).clicked() {
+            if nav_tab(ui, self.tool == tool, icon, title, subtitle).clicked() {
                 self.tool = tool;
             }
             ui.add_space(4.0);
@@ -1440,11 +1449,11 @@ impl App {
                 let ScanState::Done(report) = &self.state else { return (self.results(ui), None) };
                 let link_count = report.links.len();
                 ui.horizontal(|ui| {
-                    if ui.selectable_label(self.results_tab == ResultsTab::Wcag, RichText::new("WCAG results").strong()).clicked() {
+                    if ui.add(icons::tab(self.results_tab == ResultsTab::Wcag, icons::LIST_CHECKS, "WCAG results")).clicked() {
                         self.results_tab = ResultsTab::Wcag;
                     }
                     if ui
-                        .selectable_label(self.results_tab == ResultsTab::Links, RichText::new(format!("Links ({link_count})")).strong())
+                        .add(icons::tab(self.results_tab == ResultsTab::Links, icons::LINK, &format!("Links ({link_count})")))
                         .on_hover_text("Every link on the page — click one to see where it is")
                         .clicked()
                     {
@@ -1551,7 +1560,7 @@ impl eframe::App for App {
             self.scan_on_start = false;
             self.start_scan(ui.ctx());
         }
-        egui::Panel::left("nav").resizable(false).exact_size(210.0).show(ui, |ui| self.nav(ui));
+        egui::Panel::left("nav").resizable(false).exact_size(240.0).show(ui, |ui| self.nav(ui));
         match self.tool {
             Tool::Accessibility => self.accessibility_ui(ui, frame),
             Tool::Links => {

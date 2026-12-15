@@ -318,3 +318,7 @@ SCAN_FILE=page.html cargo test alignment_coverage -- --ignored --nocapture   # D
 XLSX_ORIGINAL=a.xlsx XLSX_SAVED=a-fixed.xlsx cargo test compare_saved_file -- --ignored --nocapture   # data identical, statuses saved
 SCAN_URL=https://example.com cargo test -- --ignored --nocapture   # live scan, WCAG 2.1 AA
 ```
+
+## Credits
+
+Button and navigation icons come from [Phosphor Icons](https://phosphoricons.com), under the MIT license. The font file and its license are in `assets/fonts/`. The icons are visual only: each button's accessible name is its text label, without the icon.

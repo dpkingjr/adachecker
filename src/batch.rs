@@ -429,7 +429,7 @@ impl BatchScan {
             let n = self.parsed.links.len();
             let label = if n == 1 { "Scan 1 page".to_string() } else { format!("Scan {n} pages") };
             if ui
-                .add_enabled(!self.is_running() && n > 0, egui::Button::new(RichText::new(label).strong()))
+                .add_enabled(!self.is_running() && n > 0, crate::icons::button(crate::icons::MAGNIFYING_GLASS, &label).strong())
                 .on_hover_text(format!("Scan each page for WCAG {version} Level {level} ({WORKERS} at a time). {}", depth_text(depth)))
                 .on_disabled_hover_text(if n == 0 { "Paste some page addresses first" } else { "A scan is already running" })
                 .clicked()
@@ -437,11 +437,11 @@ impl BatchScan {
                 start = true;
             }
             if self.is_running() {
-                if ui.add_enabled(!self.stopping, egui::Button::new("Stop")).clicked() {
+                if ui.add_enabled(!self.stopping, crate::icons::button(crate::icons::STOP, "Stop")).clicked() {
                     self.stop();
                 }
                 ui.spinner();
-            } else if ui.add_enabled(!self.input.is_empty(), egui::Button::new("Clear")).clicked() {
+            } else if ui.add_enabled(!self.input.is_empty(), crate::icons::button(crate::icons::BROOM, "Clear")).clicked() {
                 self.input.clear();
                 self.parsed = Parsed::default();
             }
@@ -530,7 +530,7 @@ impl BatchScan {
             ui.label(RichText::new("Click a page to open its full results.").small().color(c.muted));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui
-                    .add_enabled(!self.is_running() && done > 0, egui::Button::new("Save PDF report…"))
+                    .add_enabled(!self.is_running() && done > 0, crate::icons::button(crate::icons::FILE_PDF, "Save PDF report…"))
                     .on_hover_text("Save a PDF report: a summary of every page, then each page's failures and items to review")
                     .on_disabled_hover_text("Available when the scan has finished")
                     .clicked()
@@ -538,7 +538,7 @@ impl BatchScan {
                     action = Some(Action::SavePdf);
                 }
                 if ui
-                    .button(if self.copied { "Copied ✔" } else { "Copy as CSV" })
+                    .add(if self.copied { crate::icons::button(crate::icons::CHECK, "Copied") } else { crate::icons::button(crate::icons::COPY, "Copy as CSV") })
                     .on_hover_text("Copy one line per page, for a spreadsheet")
                     .clicked()
                 {
