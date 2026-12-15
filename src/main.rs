@@ -892,6 +892,16 @@ impl App {
                 self.scan_mode = ScanMode::List;
                 self.viewing_batch = None;
             }
+            ui.separator();
+            let busy = self.is_scanning() || self.batch.is_running();
+            if ui
+                .add_enabled(!busy, icons::button(icons::PLUS_CIRCLE, "New Scan"))
+                .on_hover_text("Clear the address, results and preview to start again. Your WCAG version, level and depth are kept, and saved scans stay in the scan database.")
+                .on_disabled_hover_text("Wait for the scan to finish (or stop it) first")
+                .clicked()
+            {
+                new_scan = true;
+            }
             if let (ScanMode::List, Some(i)) = (self.scan_mode, self.viewing_batch) {
                 ui.separator();
                 if ui.add(icons::button(icons::ARROW_LEFT, "Back to list")).clicked() {
@@ -899,17 +909,6 @@ impl App {
                 }
                 ui.label(RichText::new(format!("Page {} of {}", i + 1, self.batch.len())).small());
             }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let busy = self.is_scanning() || self.batch.is_running();
-                if ui
-                    .add_enabled(!busy, icons::button(icons::PLUS_CIRCLE, "New Scan"))
-                    .on_hover_text("Clear the address, results and preview to start again. Your WCAG version, level and depth are kept, and saved scans stay in the scan database.")
-                    .on_disabled_hover_text("Wait for the scan to finish (or stop it) first")
-                    .clicked()
-                {
-                    new_scan = true;
-                }
-            });
         });
         if back {
             self.viewing_batch = None;
