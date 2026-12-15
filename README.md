@@ -174,7 +174,7 @@ How links are checked:
 
 ## Sortsite Eval
 
-**Sortsite Eval** is at the top of the left-hand navigation, and the app opens on it. If you start the app with a URL (`adachecker https://…`), it opens on the WCAG Scanner and scans that page instead. It has two tabs, both in the main window:
+**Sortsite Eval** is at the bottom of the left-hand navigation. The app opens on the WCAG Scanner, which is at the top; if you start the app with a URL (`adachecker https://…`), the scanner scans that page. Sortsite Eval has two tabs, both in the main window:
 
 - **Open file:** press **Browse for Excel spreadsheet…** and choose a SortSite report that has been exported to Excel. The app reads `.xlsx`, `.xlsm`, `.xlsb`, `.xls` and `.ods` files, using [calamine](https://github.com/tafia/calamine). Once a file is open, this tab shows a summary of it. Click a worksheet in the summary to view it.
 - **Worksheets:** opens automatically when a file has loaded.

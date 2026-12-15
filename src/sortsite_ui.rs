@@ -67,6 +67,8 @@ pub struct SortsiteEval {
     tab: Tab,
     workbook: Option<Arc<Workbook>>,
     loading: Option<(PathBuf, Receiver<Result<Workbook, String>>)>,
+    /// The file chooser, while it is open.
+    browsing: Option<crate::dialog::Pending<Option<PathBuf>>>,
     /// A file to open on the next frame (needs the egui context for repaints).
     pending_open: Option<PathBuf>,
     error: Option<String>,
@@ -802,15 +804,19 @@ impl SortsiteEval {
         self.error = None;
     }
 
+    /// Opens the file chooser; the chosen file is opened by `poll_browse`.
     fn browse(&mut self, ctx: &egui::Context) {
-        let mut dialog = rfd::FileDialog::new()
-            .set_title("Open a SortSite Excel report")
-            .add_filter("Spreadsheets", spreadsheet::EXTENSIONS)
-            .add_filter("All files", &["*"]);
-        if let Some(dir) = &self.last_dir {
-            dialog = dialog.set_directory(dir);
+        if self.browsing.is_none() {
+            self.browsing = Some(crate::dialog::open_spreadsheet(self.last_dir.as_ref(), spreadsheet::EXTENSIONS, ctx));
         }
-        if let Some(path) = dialog.pick_file() {
+    }
+
+    /// Opens the file chosen in the file chooser, once it closes.
+    fn poll_browse(&mut self, ctx: &egui::Context) {
+        let Some(dialog) = &mut self.browsing else { return };
+        let Some(choice) = dialog.poll() else { return };
+        self.browsing = None;
+        if let Some(path) = choice {
             self.open_path(path, ctx, true);
         }
     }
@@ -1048,6 +1054,7 @@ impl SortsiteEval {
     /// The pane shown in the main window when "Sortsite Eval" is selected: a tab bar with
     /// "Open file" and "Worksheets", both inside the main window.
     pub fn ui(&mut self, ui: &mut egui::Ui) {
+        self.poll_browse(ui.ctx());
         self.save_prompt(&ui.ctx().clone());
         self.close_prompt(&ui.ctx().clone());
         let wb = self.workbook.clone();
@@ -1108,7 +1115,7 @@ impl SortsiteEval {
         ui.label("Review a SortSite report that has been exported to Excel. Open the spreadsheet to browse its worksheets.");
         ui.add_space(10.0);
         ui.horizontal(|ui| {
-            let busy = self.loading.is_some();
+            let busy = self.loading.is_some() || self.browsing.is_some();
             if ui
                 .add_enabled(!busy, crate::icons::button(crate::icons::FOLDER_OPEN, "Browse for Excel spreadsheet…").strong().min_height(30.0))
                 .on_hover_text(format!("Supported: {}", spreadsheet::EXTENSIONS.join(", ")))

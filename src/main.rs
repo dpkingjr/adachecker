@@ -2,6 +2,7 @@ mod batch;
 mod checks;
 mod code_view;
 mod db;
+mod dialog;
 mod icons;
 mod link_checker_ui;
 mod links;
@@ -159,6 +160,8 @@ struct App {
     saved: Option<Result<i64, String>>,
     /// What happened when a PDF report of the one-page results was last saved.
     pdf_saved: Option<Result<std::path::PathBuf, String>>,
+    /// A PDF report whose Save dialog is open.
+    pdf_save: Option<PdfSave>,
     preview: Preview,
     code_view: CodeView,
     side_tab: SideTab,
@@ -205,8 +208,8 @@ impl Default for App {
                 Ok("links") if cfg!(debug_assertions) => Tool::Links,
                 Ok("sortsite") if cfg!(debug_assertions) => Tool::Sortsite,
                 Ok("scanner") if cfg!(debug_assertions) => Tool::Accessibility,
-                // The app opens on Sortsite Eval.
-                _ => Tool::Sortsite,
+                // The app opens on the WCAG Scanner.
+                _ => Tool::Accessibility,
             },
             // Debug builds only: ADA_XLSX=path opens that spreadsheet on launch (for testing).
             sortsite: {
@@ -283,6 +286,7 @@ impl Default for App {
             db: None,
             saved: None,
             pdf_saved: None,
+            pdf_save: None,
             preview: Preview::new(),
             code_view: CodeView::default(),
             // Debug builds only: ADA_SOURCE_TAB=1 opens the HTML source tab (for testing).
@@ -393,14 +397,13 @@ pub fn save_notes(ui: &mut egui::Ui, saved: &Option<Result<i64, String>>, pdf: &
     action
 }
 
-/// Asks where to save a PDF report, then builds it and writes it there. `None` if cancelled.
-fn save_pdf(default_name: &str, build: impl FnOnce() -> Vec<u8>) -> Option<Result<std::path::PathBuf, String>> {
-    let path = rfd::FileDialog::new()
-        .set_title("Save PDF report")
-        .add_filter("PDF", &["pdf"])
-        .set_file_name(default_name)
-        .save_file()?;
-    Some(std::fs::write(&path, build()).map(|_| path.clone()).map_err(|e| format!("Could not write {}: {e}", path.display())))
+/// A PDF report waiting for the user to choose where to save it.
+struct PdfSave {
+    dialog: dialog::Pending<Option<std::path::PathBuf>>,
+    /// The report, built when the button was pressed.
+    bytes: Vec<u8>,
+    /// From the list view (rather than the one-page view).
+    list: bool,
 }
 
 /// "WCAG report - example.com - 2026-12-15.pdf"
@@ -503,22 +506,41 @@ impl App {
     }
 
     /// Saves a PDF report of the one-page results shown.
-    fn save_page_pdf(&mut self) {
+    fn save_page_pdf(&mut self, ctx: &egui::Context) {
         let ScanState::Done(report) = &self.state else { return };
-        let created = db::local_now();
-        if let Some(result) = save_pdf(&pdf_name(&report.final_url, &created), || report_pdf::page_report(report, &created)) {
-            self.pdf_saved = Some(result);
+        if self.pdf_save.is_some() {
+            return;
         }
+        let created = db::local_now();
+        let bytes = report_pdf::page_report(report, &created);
+        let dialog = dialog::save_pdf(&pdf_name(&report.final_url, &created), ctx);
+        self.pdf_save = Some(PdfSave { dialog, bytes, list: false });
     }
 
     /// Saves a PDF report of the list run.
-    fn save_list_pdf(&mut self) {
+    fn save_list_pdf(&mut self, ctx: &egui::Context) {
         let Some((version, level, depth)) = self.batch.scanned_as() else { return };
+        if self.pdf_save.is_some() {
+            return;
+        }
         let created = db::local_now();
         let first = self.batch.rows.first().map(|r| r.url.clone()).unwrap_or_default();
-        let rows = &self.batch.rows;
-        if let Some(result) = save_pdf(&pdf_name(&first, &created), || report_pdf::list_report(rows, version, level, depth, &created)) {
+        let bytes = report_pdf::list_report(&self.batch.rows, version, level, depth, &created);
+        let dialog = dialog::save_pdf(&pdf_name(&first, &created), ctx);
+        self.pdf_save = Some(PdfSave { dialog, bytes, list: true });
+    }
+
+    /// Writes the PDF once its Save dialog has closed.
+    fn poll_pdf_save(&mut self) {
+        let Some(save) = &mut self.pdf_save else { return };
+        let Some(choice) = save.dialog.poll() else { return };
+        let save = self.pdf_save.take().expect("checked above");
+        let Some(path) = choice else { return };
+        let result = std::fs::write(&path, &save.bytes).map(|_| path.clone()).map_err(|e| format!("Could not write {}: {e}", path.display()));
+        if save.list {
             self.batch.pdf = Some(result);
+        } else {
+            self.pdf_saved = Some(result);
         }
     }
 
@@ -1068,7 +1090,7 @@ impl App {
         }
         ui.add_space(4.0);
         if save_pdf_clicked {
-            self.save_page_pdf();
+            self.save_page_pdf(ui.ctx());
         }
     }
 
@@ -1427,7 +1449,7 @@ impl App {
             match self.batch.ui(ui, self.version, self.level, self.depth) {
                 Some(batch::Action::Start) => self.batch.start(self.version, self.level, self.depth, ui.ctx()),
                 Some(batch::Action::Open(i)) => self.open_batch_report(i, ui.ctx()),
-                Some(batch::Action::SavePdf) => self.save_list_pdf(),
+                Some(batch::Action::SavePdf) => self.save_list_pdf(ui.ctx()),
                 Some(batch::Action::File(a)) => a.run(),
                 None => {}
             }
@@ -1539,6 +1561,7 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         // Keep polling the scans so they complete even while another tool is shown.
         self.poll(ui.ctx());
+        self.poll_pdf_save();
         self.batch.poll();
         if self.batch.take_finished() {
             self.save_list_run();
