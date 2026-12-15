@@ -1,0 +1,32 @@
+# Builds and tests ADA Checker on Windows, and uploads the .exe as a download.
+# Runs on pushes to main, on pull requests, and by hand (Actions tab > Windows build > Run workflow).
+name: Windows build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Test
+        run: cargo test
+
+      - name: Build release
+        run: cargo build --release
+
+      - name: Upload adachecker.exe
+        uses: actions/upload-artifact@v4
+        with:
+          name: adachecker-windows-x64
+          path: target/release/adachecker.exe
+          if-no-files-found: error

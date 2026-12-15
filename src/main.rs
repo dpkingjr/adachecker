@@ -1,3 +1,7 @@
+// On Windows, release builds are windowed apps: no console window opens beside them.
+// (Debug builds keep the console, for log output.)
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 mod batch;
 mod checks;
 mod code_view;
@@ -8,6 +12,7 @@ mod icons;
 mod link_checker_ui;
 mod links;
 mod pdf;
+mod platform;
 mod preview;
 mod report_pdf;
 mod scanner;
@@ -366,12 +371,10 @@ pub enum FileAction {
 
 impl FileAction {
     fn run(self) {
-        let mut cmd = std::process::Command::new("open");
         match self {
-            FileAction::Open(p) => cmd.arg(p),
-            FileAction::Reveal(p) => cmd.arg("-R").arg(p),
-        };
-        let _ = cmd.spawn();
+            FileAction::Open(p) => platform::open(&p),
+            FileAction::Reveal(p) => platform::reveal(&p),
+        }
     }
 }
 
@@ -394,7 +397,7 @@ pub fn save_notes(
             Some(Ok(id)) => {
                 ui.label(RichText::new(format!("✔ Saved to the scan database (scan #{id})")).small().color(pal.muted));
                 if let Some(path) = db::default_path() {
-                    if ui.add(icons::button(icons::FOLDER_OPEN, "Show in Finder")).on_hover_text(path.display().to_string()).clicked() {
+                    if ui.add(icons::button(icons::FOLDER_OPEN, &platform::show_in_label())).on_hover_text(path.display().to_string()).clicked() {
                         action = Some(FileAction::Reveal(path));
                     }
                 }
@@ -417,7 +420,7 @@ pub fn save_notes(
                 if ui.add(icons::button(icons::ARROW_SQUARE_OUT, "Open")).clicked() {
                     action = Some(FileAction::Open(path.clone()));
                 }
-                if ui.add(icons::button(icons::FOLDER_OPEN, "Show in Finder")).on_hover_text(path.display().to_string()).clicked() {
+                if ui.add(icons::button(icons::FOLDER_OPEN, &platform::show_in_label())).on_hover_text(path.display().to_string()).clicked() {
                     action = Some(FileAction::Reveal(path.clone()));
                 }
             }
@@ -1267,7 +1270,7 @@ impl App {
         if let Some(note) = &self.reopened {
             ui.label(RichText::new(format!("Opened from the scan database: {note}")).small().color(pal.muted));
         }
-        // Copy report and Save PDF report sit right after the database note's Show in Finder.
+        // Copy report and Save PDF report sit right after the database note's Show in Finder/Explorer.
         let copied = &mut self.copied;
         let mut report_buttons = |ui: &mut egui::Ui| {
             let copy = if *copied { icons::button(icons::CHECK, "Copied") } else { icons::button(icons::COPY, "Copy report") };

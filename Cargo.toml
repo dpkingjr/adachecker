@@ -19,3 +19,6 @@ zip = { version = "9.6", default-features = false, features = ["deflate"] }
 
 [dev-dependencies]
 rust_xlsxwriter = "0.102.0"
+
+[build-dependencies]
+winresource = "0.1"

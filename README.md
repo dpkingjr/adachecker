@@ -27,6 +27,22 @@ The script builds a release binary for macOS 11 and later. It also:
 
 To install the app, drag it to `/Applications`. The bundle is built for the architecture of the Mac you build it on. It is not notarized, so if you share it with other Macs you need to sign it with a Developer ID and notarize it.
 
+## Build for Windows
+
+The app also runs on Windows 10 and 11. The page preview uses Microsoft Edge WebView2, which comes with Windows 11. On a Windows PC with [Rust](https://rustup.rs) installed (and the Visual Studio C++ build tools it asks for):
+
+```sh
+cargo build --release            # builds target\release\adachecker.exe
+```
+
+The `.exe` is the whole app: copy it anywhere and run it.
+
+- **Icon:** the build puts the app icon and version details into the `.exe`. The icon comes from `assets/windows/adachecker.ico`, which `scripts/make-windows-icon.sh` makes on macOS from the same artwork as the Mac icon.
+- **No console window:** release builds open no console window; debug builds keep one for log output.
+- **GitHub Actions:** without a Windows PC, the **Windows build** workflow (`.github/workflows/windows.yml`) builds and tests the app on Windows whenever `main` is pushed or a pull request is opened. You can also start it from the **Actions** tab with **Run workflow**. Download `adachecker.exe` from the run's **Artifacts**.
+- **Data:** settings and the scan database are kept in `%APPDATA%\ADA Checker\data\`. Buttons that say **Show in Finder** on a Mac say **Show in Explorer**.
+- **Not signed:** the `.exe` isn't code-signed, so Windows SmartScreen may warn the first time it runs. Choose **More info**, then **Run anyway**.
+
 ## Using the app
 
 Enter a URL (the scheme is optional and defaults to `https://`) or an absolute local `.html` file path. Pick a WCAG version and level, then press **Go**, next to the address field, or Return. **Recent URLs:** the ▾ button after the field, or the Down arrow key in it, lists the last 15 pages you scanned successfully, newest first. Picking one fills the field, ready for **Go**. **Clear recent URLs**, at the bottom of the list, empties it; your saved scans stay in the scan database. **New Scan**, just after **List of pages**, clears the address, results and preview, and the list of pages and its results. It keeps your WCAG version, level and depth, and earlier scans stay in the scan database.
@@ -57,7 +73,7 @@ Choose **Scan: List of pages** at the top of the WCAG Scanner to scan many pages
 
 ## Saved results and PDF reports
 
-**Scan database.** Every finished scan is saved to a SQLite database, `scan-results.sqlite`, in the app's data folder: `~/Library/Application Support/ADA-Checker/` on macOS. Debug builds use `scan-results.debug.sqlite` instead, so testing stays out of your real history. This covers both a one-page scan and a list run; a stopped run saves the pages it reached. A note under the results confirms each save, and its **Show in Finder** button shows the file. Any SQLite tool can open the database. Its tables are:
+**Scan database.** Every finished scan is saved to a SQLite database, `scan-results.sqlite`, in the app's data folder: `~/Library/Application Support/ADA-Checker/` on macOS, `%APPDATA%\ADA Checker\data\` on Windows. Debug builds use `scan-results.debug.sqlite` instead, so testing stays out of your real history. This covers both a one-page scan and a list run; a stopped run saves the pages it reached. A note under the results confirms each save, and its **Show in Finder** button (**Show in Explorer** on Windows) shows the file. Any SQLite tool can open the database. Its tables are:
 
 | Table | One row per | Contents |
 |---|---|---|

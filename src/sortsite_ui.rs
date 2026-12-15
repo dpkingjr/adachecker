@@ -1280,8 +1280,8 @@ impl SortsiteEval {
                     }
                     ui.label(RichText::new("Unsaved changes").color(muted));
                 } else if let Some(Ok(path)) = &self.last_save {
-                    if ui.add(crate::icons::button(crate::icons::FOLDER_OPEN, "Show in Finder").small()).clicked() {
-                        let _ = std::process::Command::new("open").arg("-R").arg(path).spawn();
+                    if ui.add(crate::icons::button(crate::icons::FOLDER_OPEN, &crate::platform::show_in_label()).small()).clicked() {
+                        crate::platform::reveal(path);
                     }
                     ui.label(RichText::new(format!("✔ Saved to {target_name}")).color(green))
                         .on_hover_text(path.display().to_string());
