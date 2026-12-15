@@ -413,6 +413,21 @@ impl Preview {
         }
     }
 
+    /// Forgets the page: nothing is shown until the next `navigate`.
+    pub fn clear(&mut self) {
+        self.hide();
+        self.pending = None;
+        self.current_url = None;
+        self.highlight = None;
+        self.markers = None;
+        self.apply_on_finish = false;
+        self.loading.store(false, Ordering::Relaxed);
+        if let Some(wv) = &self.webview {
+            // So the old page can't flash up when the preview is next shown.
+            let _ = wv.load_url("about:blank");
+        }
+    }
+
     pub fn hide(&mut self) {
         if self.visible {
             if let Some(wv) = &self.webview {

@@ -162,6 +162,8 @@ struct App {
     pdf_saved: Option<Result<std::path::PathBuf, String>>,
     /// A PDF report whose Save dialog is open.
     pdf_save: Option<PdfSave>,
+    /// Put the keyboard focus in the URL field on the next frame.
+    focus_url: bool,
     preview: Preview,
     code_view: CodeView,
     side_tab: SideTab,
@@ -287,6 +289,7 @@ impl Default for App {
             saved: None,
             pdf_saved: None,
             pdf_save: None,
+            focus_url: false,
             preview: Preview::new(),
             code_view: CodeView::default(),
             // Debug builds only: ADA_SOURCE_TAB=1 opens the HTML source tab (for testing).
@@ -542,6 +545,31 @@ impl App {
         } else {
             self.pdf_saved = Some(result);
         }
+    }
+
+    /// "New Scan": back to an empty scanner page. Settings (WCAG version, level, depth,
+    /// Preview, Check links) are kept, and saved scans stay in the database.
+    fn new_scan(&mut self) {
+        if self.is_scanning() || self.batch.is_running() {
+            return;
+        }
+        self.rx = None;
+        self.state = ScanState::Idle;
+        self.url.clear();
+        self.cancel_link_check();
+        self.selected = None;
+        self.link_filter.clear();
+        self.results_tab = ResultsTab::Wcag;
+        self.side_tab = SideTab::Page;
+        self.code_view.clear();
+        self.code_view.set_marks(Vec::new());
+        self.preview.clear();
+        self.copied = false;
+        self.saved = None;
+        self.pdf_saved = None;
+        self.viewing_batch = None;
+        self.batch.reset();
+        self.focus_url = true;
     }
 
     fn start_scan(&mut self, ctx: &egui::Context) {
@@ -849,6 +877,7 @@ impl App {
         ui.label("Scan one web page, or a list of pages, for a WCAG version and conformance level.");
         ui.add_space(6.0);
         let mut back = false;
+        let mut new_scan = false;
         ui.horizontal(|ui| {
             ui.label("Scan:");
             if ui.add(icons::tab(self.scan_mode == ScanMode::Single, icons::FILE, "One page")).clicked() {
@@ -870,9 +899,23 @@ impl App {
                 }
                 ui.label(RichText::new(format!("Page {} of {}", i + 1, self.batch.len())).small());
             }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let busy = self.is_scanning() || self.batch.is_running();
+                if ui
+                    .add_enabled(!busy, icons::button(icons::PLUS_CIRCLE, "New Scan"))
+                    .on_hover_text("Clear the address, results and preview to start again. Your WCAG version, level and depth are kept, and saved scans stay in the scan database.")
+                    .on_disabled_hover_text("Wait for the scan to finish (or stop it) first")
+                    .clicked()
+                {
+                    new_scan = true;
+                }
+            });
         });
         if back {
             self.viewing_batch = None;
+        }
+        if new_scan {
+            self.new_scan();
         }
         ui.add_space(4.0);
         let single = self.scan_mode == ScanMode::Single;
@@ -899,6 +942,9 @@ impl App {
                             .desired_width(width),
                     )
                     .labelled_by(label.id);
+                if std::mem::take(&mut self.focus_url) {
+                    edit.request_focus();
+                }
                 // Enter in the field does what Go does.
                 if edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                     trigger = true;

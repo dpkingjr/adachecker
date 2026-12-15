@@ -30,6 +30,7 @@ pub const LINK_BREAK: &str = "\u{E2E4}";
 pub const LIST_BULLETS: &str = "\u{E2F2}";
 pub const LIST_CHECKS: &str = "\u{EADC}";
 pub const MAGNIFYING_GLASS: &str = "\u{E30C}";
+pub const PLUS_CIRCLE: &str = "\u{E3D6}";
 pub const PERSON_ARMS_SPREAD: &str = "\u{ECFE}";
 pub const STOP: &str = "\u{E46C}";
 pub const TABLE: &str = "\u{E476}";

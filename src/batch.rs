@@ -240,6 +240,13 @@ impl BatchScan {
         self.autostart = start;
     }
 
+    /// Clears the pasted pages and the results, unless a scan is running.
+    pub fn reset(&mut self) {
+        if !self.is_running() {
+            *self = BatchScan::default();
+        }
+    }
+
     pub fn take_autostart(&mut self) -> bool {
         std::mem::take(&mut self.autostart)
     }
