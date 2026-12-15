@@ -355,9 +355,15 @@ impl FileAction {
 }
 
 /// Notes on saving to the scan database and saving a PDF, with buttons to open or show
-/// the files. Returns the button pressed.
-pub fn save_notes(ui: &mut egui::Ui, saved: &Option<Result<i64, String>>, pdf: &Option<Result<std::path::PathBuf, String>>) -> Option<FileAction> {
-    if saved.is_none() && pdf.is_none() {
+/// the files. `buttons`, if given, adds more buttons right after the database note.
+/// Returns the file button pressed.
+pub fn save_notes(
+    ui: &mut egui::Ui,
+    saved: &Option<Result<i64, String>>,
+    pdf: &Option<Result<std::path::PathBuf, String>>,
+    buttons: Option<&mut dyn FnMut(&mut egui::Ui)>,
+) -> Option<FileAction> {
+    if saved.is_none() && pdf.is_none() && buttons.is_none() {
         return None;
     }
     let pal = palette(ui.visuals().dark_mode);
@@ -376,6 +382,9 @@ pub fn save_notes(ui: &mut egui::Ui, saved: &Option<Result<i64, String>>, pdf: &
                 ui.label(RichText::new(format!("✖ Not saved to the scan database: {e}")).small().color(pal.fail));
             }
             None => {}
+        }
+        if let Some(buttons) = buttons {
+            buttons(ui);
         }
         if saved.is_some() && pdf.is_some() {
             ui.separator();
@@ -1115,22 +1124,24 @@ impl App {
                 report.total(Severity::Error),
                 report.total(Severity::Warning)
             ));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui
-                    .add(icons::button(icons::FILE_PDF, "Save PDF report…"))
-                    .on_hover_text("Save a PDF report of this page's results: failures, items to review and passed criteria")
-                    .clicked()
-                {
-                    save_pdf_clicked = true;
-                }
-                let copy = if self.copied { icons::button(icons::CHECK, "Copied") } else { icons::button(icons::COPY, "Copy report") };
-                if ui.add(copy).clicked() {
-                    ui.ctx().copy_text(text);
-                    self.copied = true;
-                }
-            });
         });
-        if let Some(a) = save_notes(ui, &self.saved, &self.pdf_saved) {
+        // Copy report and Save PDF report sit right after the database note's Show in Finder.
+        let copied = &mut self.copied;
+        let mut report_buttons = |ui: &mut egui::Ui| {
+            let copy = if *copied { icons::button(icons::CHECK, "Copied") } else { icons::button(icons::COPY, "Copy report") };
+            if ui.add(copy).clicked() {
+                ui.ctx().copy_text(text.clone());
+                *copied = true;
+            }
+            if ui
+                .add(icons::button(icons::FILE_PDF, "Save PDF report…"))
+                .on_hover_text("Save a PDF report of this page's results: failures, items to review and passed criteria")
+                .clicked()
+            {
+                save_pdf_clicked = true;
+            }
+        };
+        if let Some(a) = save_notes(ui, &self.saved, &self.pdf_saved, Some(&mut report_buttons)) {
             a.run();
         }
         ui.add_space(4.0);

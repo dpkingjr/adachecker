@@ -529,7 +529,7 @@ impl BatchScan {
             ui.label(RichText::new(format!("⚠ Stopped following links at {MAX_PAGES} pages.")).small().color(c.review));
         }
         let mut action = None;
-        if let Some(a) = crate::save_notes(ui, &self.saved, &self.pdf) {
+        if let Some(a) = crate::save_notes(ui, &self.saved, &self.pdf, None) {
             action = Some(Action::File(a));
         }
         ui.horizontal(|ui| {
