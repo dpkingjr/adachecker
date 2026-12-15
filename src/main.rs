@@ -1644,11 +1644,23 @@ impl App {
                 };
                 self.history.refresh(list);
             }
-            if let Some(id) = self.history.ui(ui) {
-                match db::default_path() {
-                    Some(path) => self.history.start_open(id, path, ui.ctx()),
-                    None => self.history.refresh(Err("No folder for app data was found.".into())),
+            match self.history.ui(ui) {
+                Some(history::Action::Open(id)) => {
+                    self.history.deleted = None;
+                    match db::default_path() {
+                        Some(path) => self.history.start_open(id, path, ui.ctx()),
+                        None => self.history.refresh(Err("No folder for app data was found.".into())),
+                    }
                 }
+                Some(history::Action::Delete(id)) => {
+                    let result = match self.db.get_or_insert_with(db::Db::open_default) {
+                        Ok(db) => db.delete_scan(id).map(|_| id),
+                        Err(e) => Err(e.clone()),
+                    };
+                    self.history.deleted = Some(result);
+                    self.history.stale = true;
+                }
+                None => {}
             }
             return;
         }

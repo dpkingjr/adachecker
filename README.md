@@ -73,6 +73,8 @@ Choose **Scan: List of pages** at the top of the WCAG Scanner to scan many pages
 - A one-page scan opens in the normal results view, with a note saying which saved scan it is. Its results are exactly as saved. Finding locations, the HTML source and the Links tab are rebuilt from the saved HTML. The page preview loads the live page.
 - A list run opens in the list view. The starting pages go back in the left pane, ready to scan again.
 
+**Deleting a scan:** the trash button at the end of a row deletes that scan. It first asks you to confirm, naming the scan, its date and page. Deleting removes the scan's pages, results and saved HTML from the database, and can't be undone.
+
 Scans saved before the HTML was kept still reopen with all their results, but without the HTML source, highlighting or links. The WCAG settings for new scans don't change when you reopen a scan.
 
 **PDF reports.** **Save PDF report…** saves the results as a PDF:

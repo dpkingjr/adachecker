@@ -7,8 +7,20 @@ use egui_extras::{Column, TableBuilder};
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, channel};
 
+/// What the user did in the history view.
+pub enum Action {
+    /// Reopen this scan.
+    Open(i64),
+    /// Delete this scan (confirmed).
+    Delete(i64),
+}
+
 pub struct History {
     rows: Vec<ScanSummary>,
+    /// The scan whose Delete button was pressed, while its confirmation is shown.
+    confirm_delete: Option<ScanSummary>,
+    /// What happened at the last delete.
+    pub deleted: Option<Result<i64, String>>,
     error: Option<String>,
     filter: String,
     /// Re-read the list from the database before it is next shown.
@@ -20,7 +32,7 @@ pub struct History {
 
 impl Default for History {
     fn default() -> Self {
-        History { rows: Vec::new(), error: None, filter: String::new(), stale: true, opening: None, open_error: None }
+        History { rows: Vec::new(), confirm_delete: None, deleted: None, error: None, filter: String::new(), stale: true, opening: None, open_error: None }
     }
 }
 
@@ -103,10 +115,50 @@ impl History {
             || s.scanned_at.contains(&f)
     }
 
-    /// The history view. Returns the id of the scan the user chose to open.
-    pub fn ui(&mut self, ui: &mut egui::Ui) -> Option<i64> {
+    /// Asks before deleting; returns the scan to delete once confirmed.
+    fn confirm_ui(&mut self, ctx: &egui::Context) -> Option<i64> {
+        let s = self.confirm_delete.as_ref()?;
+        let (mut delete, mut cancel) = (false, false);
+        let what = match &s.title {
+            Some(t) if !t.is_empty() => format!("{t} ({})", s.url),
+            _ => s.url.clone(),
+        };
+        let kind = if s.kind == "list" { format!("list scan of {} pages", s.pages) } else { "scan".to_string() };
+        let modal = egui::Modal::new(egui::Id::unique("history-delete-prompt")).show(ctx, |ui| {
+            ui.set_width(460.0);
+            ui.heading(format!("Delete scan #{}?", s.id));
+            ui.add_space(6.0);
+            ui.label(format!("This deletes the {kind} from {}: {what}.", s.scanned_at));
+            ui.label("Its results and saved page HTML are removed from the scan database. This can't be undone.");
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                if ui.add(crate::icons::button(crate::icons::TRASH, "Delete scan").strong()).clicked() {
+                    delete = true;
+                }
+                if ui.add(crate::icons::button(crate::icons::ARROW_U_UP_LEFT, "Cancel")).clicked() {
+                    cancel = true;
+                }
+            });
+        });
+        let id = s.id;
+        if delete {
+            self.confirm_delete = None;
+            return Some(id);
+        }
+        if cancel || modal.should_close() {
+            self.confirm_delete = None;
+        }
+        None
+    }
+
+    /// The history view. Returns what the user asked for.
+    pub fn ui(&mut self, ui: &mut egui::Ui) -> Option<Action> {
         let c = colors(ui.visuals().dark_mode);
         let mut open = None;
+        let mut delete_clicked = None;
+        if let Some(id) = self.confirm_ui(ui.ctx()) {
+            return Some(Action::Delete(id));
+        }
         egui::CentralPanel::default().show(ui, |ui| {
             ui.add_space(6.0);
             ui.heading("Saved scans");
@@ -126,6 +178,15 @@ impl History {
             });
             if let Some(e) = &self.open_error {
                 ui.label(RichText::new(format!("✖ {e}")).color(c.fail));
+            }
+            match &self.deleted {
+                Some(Ok(id)) => {
+                    ui.label(RichText::new(format!("✔ Deleted scan #{id}")).color(c.muted));
+                }
+                Some(Err(e)) => {
+                    ui.label(RichText::new(format!("✖ {e}")).color(c.fail));
+                }
+                None => {}
             }
             if let Some(e) = &self.error {
                 ui.label(RichText::new(format!("✖ {e}")).color(c.fail));
@@ -160,8 +221,9 @@ impl History {
                 .column(Column::initial(80.0).at_least(64.0))
                 .column(Column::initial(250.0).at_least(140.0))
                 .column(Column::remainder().at_least(200.0).clip(true))
+                .column(Column::exact(44.0))
                 .header(row_h, |mut h| {
-                    for title in ["#", "Scanned", "Type", "WCAG", "Result", "Page"] {
+                    for title in ["#", "Scanned", "Type", "WCAG", "Result", "Page", ""] {
                         h.col(|ui| {
                             ui.strong(title);
                         });
@@ -221,12 +283,23 @@ impl History {
                             let more = if s.kind == "list" && s.depth > 1 { format!("{page} (depth {})", s.depth) } else { page };
                             ui.add(egui::Label::new(more.as_str()).truncate().selectable(false)).on_hover_text(more.as_str());
                         });
-                        if row.response().clicked() && !busy {
+                        let mut delete = false;
+                        row.col(|ui| {
+                            delete = ui
+                                .add_enabled(!busy, crate::icons::button(crate::icons::TRASH, &format!("Delete scan #{}", s.id)).icon_only())
+                                .clicked();
+                        });
+                        if delete {
+                            delete_clicked = Some(s.clone());
+                        } else if row.response().clicked() && !busy {
                             open = Some(s.id);
                         }
                     });
                 });
         });
-        open
+        if delete_clicked.is_some() {
+            self.confirm_delete = delete_clicked;
+        }
+        open.map(Action::Open)
     }
 }

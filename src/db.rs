@@ -302,6 +302,24 @@ impl Db {
         rows.collect()
     }
 
+    /// Deletes a saved scan with its pages, results and saved HTML.
+    pub fn delete_scan(&mut self, id: i64) -> Result<(), String> {
+        let deleted = (|| -> rusqlite::Result<usize> {
+            let tx = self.conn.transaction()?;
+            // Pages point at the page they were found on; clear that first so the pages
+            // can go in any order.
+            tx.execute("UPDATE pages SET found_on_page_id = NULL WHERE scan_id = ?1", [id])?;
+            let n = tx.execute("DELETE FROM scans WHERE id = ?1", [id])?;
+            tx.commit()?;
+            Ok(n)
+        })()
+        .map_err(|e| format!("Could not delete scan #{id}: {e}"))?;
+        if deleted == 0 {
+            return Err(format!("Scan #{id} is no longer in the database."));
+        }
+        Ok(())
+    }
+
     /// Reads a saved scan back, with each page's report rebuilt.
     pub fn load_scan(&self, id: i64) -> Result<LoadedScan, String> {
         self.load(id).map_err(|e| format!("Could not read scan #{id}: {e}"))?.ok_or_else(|| format!("Scan #{id} is no longer in the database."))
@@ -483,6 +501,19 @@ mod tests {
             }
         }
         assert!(load_scan_at(&path, id + 100).is_err());
+
+        // Deleting removes the scan and everything saved with it.
+        let other = db.save_scan("page", Version::V2_1, Level::A, 1, &records[..1]).unwrap();
+        db.delete_scan(id).unwrap();
+        assert!(db.delete_scan(id).is_err(), "already gone");
+        let ids: Vec<i64> = db.list_scans().unwrap().iter().map(|s| s.id).collect();
+        assert_eq!(ids, [other]);
+        let conn = Connection::open(&path).unwrap();
+        let q = |sql: &str| -> i64 { conn.query_row(sql, [], |r| r.get(0)).unwrap() };
+        assert_eq!(q(&format!("SELECT count(*) FROM pages WHERE scan_id = {id}")), 0);
+        assert_eq!(q("SELECT count(*) FROM criteria WHERE page_id NOT IN (SELECT id FROM pages)"), 0);
+        assert_eq!(q("SELECT count(*) FROM findings WHERE page_id NOT IN (SELECT id FROM pages)"), 0);
+        assert!(load_scan_at(&path, other).is_ok(), "other scans are untouched");
         std::fs::remove_dir_all(&dir).ok();
     }
 
