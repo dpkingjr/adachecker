@@ -29,7 +29,7 @@ To install the app, drag it to `/Applications`. The bundle is built for the arch
 
 ## Using the app
 
-Enter a URL (the scheme is optional and defaults to `https://`) or an absolute local `.html` file path. Pick a WCAG version and level, then press **Go**, next to the address field, or Return. **New Scan**, just after **List of pages**, clears the address, results and preview, and the list of pages and its results. It keeps your WCAG version, level and depth, and earlier scans stay in the scan database.
+Enter a URL (the scheme is optional and defaults to `https://`) or an absolute local `.html` file path. Pick a WCAG version and level, then press **Go**, next to the address field, or Return. **Recent URLs:** the ▾ button after the field, or the Down arrow key in it, lists the last 15 pages you scanned successfully, newest first. Picking one fills the field, ready for **Go**. **Clear recent URLs**, at the bottom of the list, empties it; your saved scans stay in the scan database. **New Scan**, just after **List of pages**, clears the address, results and preview, and the list of pages and its results. It keeps your WCAG version, level and depth, and earlier scans stay in the scan database.
 
 ## Scanning a list of pages
 

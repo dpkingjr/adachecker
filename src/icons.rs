@@ -14,6 +14,7 @@ pub const ARROW_SQUARE_OUT: &str = "\u{E5DE}";
 pub const ARROW_U_UP_LEFT: &str = "\u{E08A}";
 pub const BROOM: &str = "\u{EC54}";
 pub const BROWSER: &str = "\u{E0F4}";
+pub const CARET_DOWN: &str = "\u{E136}";
 pub const CHECK: &str = "\u{E182}";
 pub const CLOCK: &str = "\u{E19A}";
 pub const CODE: &str = "\u{E1BC}";

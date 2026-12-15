@@ -35,6 +35,10 @@ const SORTSITE_LAST_FILE_KEY: &str = "sortsite.last_file";
 const CHECK_LINKS_KEY: &str = "accessibility.check_links";
 /// Settings-file key for the WCAG Scanner's link-following depth.
 const SCAN_DEPTH_KEY: &str = "accessibility.depth";
+/// Settings-file key for the WCAG Scanner's recently scanned addresses, one per line.
+const RECENT_URLS_KEY: &str = "accessibility.recent_urls";
+/// How many recently scanned addresses are kept.
+const MAX_RECENT_URLS: usize = 15;
 use std::sync::mpsc::{channel, Receiver};
 
 fn main() -> eframe::Result<()> {
@@ -59,6 +63,9 @@ fn main() -> eframe::Result<()> {
             // Restore saved settings.
             if let Some(side) = cc.storage.and_then(|s| s.get_string(DETAILS_SIDE_KEY)).and_then(|v| DetailsSide::parse(&v)) {
                 app.sortsite.set_details_side(side);
+            }
+            if let Some(v) = cc.storage.and_then(|s| s.get_string(RECENT_URLS_KEY)) {
+                app.recent_urls = v.lines().map(str::trim).filter(|l| !l.is_empty()).take(MAX_RECENT_URLS).map(str::to_string).collect();
             }
             if let Some(d) = cc.storage.and_then(|s| s.get_string(SCAN_DEPTH_KEY)).and_then(|v| v.parse::<usize>().ok()) {
                 app.depth = d.clamp(1, batch::MAX_DEPTH);
@@ -180,6 +187,9 @@ struct App {
     /// How many links deep a scan goes: 1 = only the page(s) given (saved between runs).
     depth: usize,
     depth_changed: bool,
+    /// Addresses of recent one-page scans, newest first (saved between runs).
+    recent_urls: Vec<String>,
+    recent_urls_changed: bool,
     /// Background check of the page's link addresses (each address once).
     link_run: Option<links::LinkRun<links::CheckedLink>>,
     link_urls: Vec<String>,
@@ -307,6 +317,8 @@ impl Default for App {
             check_links_changed: false,
             depth: 1,
             depth_changed: false,
+            recent_urls: Vec::new(),
+            recent_urls_changed: false,
             link_run: None,
             link_urls: Vec::new(),
             link_results: Vec::new(),
@@ -581,6 +593,18 @@ impl App {
         self.focus_url = true;
     }
 
+    /// Puts `url` at the top of the recent addresses.
+    fn remember_url(&mut self, url: &str) {
+        let url = url.trim();
+        if url.is_empty() {
+            return;
+        }
+        self.recent_urls.retain(|u| u != url);
+        self.recent_urls.insert(0, url.to_string());
+        self.recent_urls.truncate(MAX_RECENT_URLS);
+        self.recent_urls_changed = true;
+    }
+
     fn start_scan(&mut self, ctx: &egui::Context) {
         if self.is_scanning() {
             return;
@@ -614,6 +638,9 @@ impl App {
             if let Ok(result) = rx.try_recv() {
                 let url = self.url.trim().to_string();
                 self.saved = Some(self.save_scan("page", &[db::PageRecord { url: &url, result: &result, depth: 1, found_on: None }]));
+                if result.is_ok() {
+                    self.remember_url(&url);
+                }
                 self.state = match result {
                     Ok(r) => ScanState::Done(r),
                     Err(e) => ScanState::Failed(e),
@@ -956,6 +983,48 @@ impl App {
                 // Enter in the field does what Go does.
                 if edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                     trigger = true;
+                }
+                // Recent addresses: a list under the field, opened with the ▾ button or the
+                // Down arrow key in the field.
+                let caret = ui.add_enabled(!scanning, icons::button(icons::CARET_DOWN, "Recent URLs").icon_only());
+                let open = if caret.clicked() {
+                    Some(egui::containers::SetOpenCommand::Toggle)
+                } else if edit.has_focus() && ui.input(|i| i.key_pressed(egui::Key::ArrowDown)) {
+                    Some(egui::containers::SetOpenCommand::Bool(true))
+                } else {
+                    None
+                };
+                let mut picked = None;
+                let mut clear = false;
+                let list_width = caret.rect.right() - edit.rect.left();
+                egui::Popup::menu(&edit)
+                    .id(egui::Id::unique("recent-urls"))
+                    .open_memory(open)
+                    .width(list_width)
+                    .show(|ui| {
+                        // As wide as the field (the popup's own width is only a minimum).
+                        ui.set_min_width(list_width - 2.0 * ui.spacing().menu_margin.leftf());
+                        if self.recent_urls.is_empty() {
+                            ui.label(RichText::new("No recent URLs yet. Each page you scan is added here.").color(palette(ui.visuals().dark_mode).muted));
+                            return;
+                        }
+                        for url in &self.recent_urls {
+                            if ui.add(egui::Button::new(url.as_str()).truncate()).on_hover_text(url.as_str()).clicked() {
+                                picked = Some(url.clone());
+                            }
+                        }
+                        ui.separator();
+                        if ui.add(icons::button(icons::TRASH, "Clear recent URLs")).on_hover_text("Empty this list. Your saved scans stay in the scan database.").clicked() {
+                            clear = true;
+                        }
+                    });
+                if let Some(url) = picked {
+                    self.url = url;
+                    self.focus_url = true;
+                }
+                if clear {
+                    self.recent_urls.clear();
+                    self.recent_urls_changed = true;
                 }
                 let list_busy = self.depth > 1 && self.batch.is_running();
                 let go = ui
@@ -1669,6 +1738,12 @@ impl eframe::App for App {
         if std::mem::take(&mut self.check_links_changed) {
             if let Some(storage) = frame.storage_mut() {
                 storage.set_string(CHECK_LINKS_KEY, self.check_links.to_string());
+                storage.flush();
+            }
+        }
+        if std::mem::take(&mut self.recent_urls_changed) {
+            if let Some(storage) = frame.storage_mut() {
+                storage.set_string(RECENT_URLS_KEY, self.recent_urls.join("\n"));
                 storage.flush();
             }
         }
