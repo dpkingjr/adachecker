@@ -68,7 +68,7 @@ Choose **Scan: List of pages** at the top of the WCAG Scanner to scan many pages
 
 `pages` also keeps each page's HTML, compressed, in its `html` column.
 
-**History.** The **History** tab, next to **List of pages**, lists the saved scans, newest first, with each scan's date, type, WCAG version and level, result and page. **Filter** narrows the list by address, page title or date. **Click a scan to reopen it:**
+**History.** The **History** tab, after **New Scan**, lists the saved scans, newest first, with each scan's date, type, WCAG version and level, result and page. **Filter** narrows the list by address, page title or date. **Click a scan to reopen it:**
 
 - A one-page scan opens in the normal results view, with a note saying which saved scan it is. Its results are exactly as saved. Finding locations, the HTML source and the Links tab are rebuilt from the saved HTML. The page preview loads the live page.
 - A list run opens in the list view. The starting pages go back in the left pane, ready to scan again.

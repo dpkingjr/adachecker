@@ -985,15 +985,6 @@ impl App {
                 self.scan_mode = ScanMode::List;
                 self.viewing_batch = None;
             }
-            if ui
-                .add(icons::tab(self.scan_mode == ScanMode::History, icons::CLOCK_COUNTER_CLOCKWISE, "History"))
-                .on_hover_text("Scans saved in the scan database: open one to see its results again")
-                .clicked()
-            {
-                self.scan_mode = ScanMode::History;
-                self.viewing_batch = None;
-                self.history.stale = true;
-            }
             ui.separator();
             let busy = self.is_scanning() || self.batch.is_running();
             if ui
@@ -1003,6 +994,16 @@ impl App {
                 .clicked()
             {
                 new_scan = true;
+            }
+            ui.separator();
+            if ui
+                .add(icons::tab(self.scan_mode == ScanMode::History, icons::CLOCK_COUNTER_CLOCKWISE, "History"))
+                .on_hover_text("Scans saved in the scan database: open one to see its results again")
+                .clicked()
+            {
+                self.scan_mode = ScanMode::History;
+                self.viewing_batch = None;
+                self.history.stale = true;
             }
             if let (ScanMode::List, Some(i)) = (self.scan_mode, self.viewing_batch) {
                 ui.separator();
