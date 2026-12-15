@@ -1330,8 +1330,8 @@ fn nav_tab(ui: &mut egui::Ui, selected: bool, icon: &str, title: &str, subtitle:
     const PAD_Y: f32 = 9.0;
     const GAP: f32 = 4.0;
     // The icon's column, left of the text.
-    const ICON_SIZE: f32 = 20.0;
-    const ICON_W: f32 = ICON_SIZE + 8.0;
+    const ICON_SIZE: f32 = 30.0;
+    const ICON_W: f32 = ICON_SIZE + 10.0;
     let width = ui.available_width();
     let wrap = (width - PAD_X - ICON_W - 10.0).max(40.0);
     let (icon_galley, title_galley, subtitle_galley) = ui.fonts_mut(|f| {
@@ -1374,9 +1374,9 @@ impl App {
         ui.separator();
         ui.add_space(6.0);
         for (tool, icon, title, subtitle) in [
-            (Tool::Sortsite, icons::FILE_XLS, "Sortsite Eval", "Review a SortSite Excel report"),
             (Tool::Accessibility, icons::PERSON_ARMS_SPREAD, "WCAG Scanner", "Scan pages for WCAG issues"),
             (Tool::Links, icons::LINK_BREAK, "Link Checker", "Find broken links in a list"),
+            (Tool::Sortsite, icons::FILE_XLS, "Sortsite Eval", "Review a SortSite Excel report"),
         ] {
             if nav_tab(ui, self.tool == tool, icon, title, subtitle).clicked() {
                 self.tool = tool;
@@ -1560,7 +1560,7 @@ impl eframe::App for App {
             self.scan_on_start = false;
             self.start_scan(ui.ctx());
         }
-        egui::Panel::left("nav").resizable(false).exact_size(240.0).show(ui, |ui| self.nav(ui));
+        egui::Panel::left("nav").resizable(false).exact_size(256.0).show(ui, |ui| self.nav(ui));
         match self.tool {
             Tool::Accessibility => self.accessibility_ui(ui, frame),
             Tool::Links => {
