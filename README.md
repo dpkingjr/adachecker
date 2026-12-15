@@ -55,6 +55,24 @@ Choose **Scan: List of pages** at the top of the WCAG Scanner to scan many pages
   - The table gets a **Depth** column, and hovering an address shows the page it was found on. The CSV gains `depth` and `found_on` columns.
 - **Click a page** to open its full results in the normal one-page view, with the page preview, HTML source, Links tab and link checking. **← Back to list** returns to the table, and the list and its results are kept while you switch between views.
 
+## Saved results and PDF reports
+
+**Scan database.** Every finished scan is saved to a SQLite database, `scan-results.sqlite`, in the app's data folder: `~/Library/Application Support/ADA Checker/` on macOS. This covers both a one-page scan and a list run; a stopped run saves the pages it reached. A note under the results confirms each save, and its **Show in Finder** button shows the file. Any SQLite tool can open the database. Its tables are:
+
+| Table | One row per | Contents |
+|---|---|---|
+| `scans` | scan | time (UTC), `page` or `list`, WCAG version, level, depth, page count |
+| `pages` | page scanned | address, final address, title, HTTP status, result, counts, depth, the page it was found on, or the error |
+| `criteria` | check run on a page | criterion, check title, level, outcome (`fail`, `review`, `pass`) |
+| `findings` | problem found | criterion, check title, severity, message, HTML snippet, element path |
+
+**PDF reports.** **Save PDF report…** saves the results as a PDF:
+
+- **One page:** the button is next to **Copy report**. The report has the summary, every failed and needs-review criterion with its findings, and the list of passed criteria.
+- **List run:** the button is next to **Copy as CSV**. The report has a summary table of all pages, then each page's failures and items to review.
+
+The PDFs are tagged: they declare a language and title, and mark headings, paragraphs and tables, so screen readers can navigate them.
+
 ## Links on the page
 
 After a scan, the results area has two tabs, **WCAG results** and **Links (N)**. The **Links** tab lists every link on the page in page order, showing each link's text and address. **Click a link to see where it is:** the page preview scrolls to it and outlines it, with a caption giving its text and address, and the HTML source jumps to its tag.

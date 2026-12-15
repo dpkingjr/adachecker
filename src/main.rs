@@ -1,9 +1,12 @@
 mod batch;
 mod checks;
 mod code_view;
+mod db;
 mod link_checker_ui;
 mod links;
+mod pdf;
 mod preview;
+mod report_pdf;
 mod scanner;
 mod sortsite_ui;
 mod source;
@@ -148,6 +151,12 @@ struct App {
     show_review: bool,
     show_pass: bool,
     copied: bool,
+    /// The scan database, opened on first use (or why it couldn't be).
+    db: Option<Result<db::Db, String>>,
+    /// What happened when the one-page scan shown was saved to the database.
+    saved: Option<Result<i64, String>>,
+    /// What happened when a PDF report of the one-page results was last saved.
+    pdf_saved: Option<Result<std::path::PathBuf, String>>,
     preview: Preview,
     code_view: CodeView,
     side_tab: SideTab,
@@ -269,6 +278,9 @@ impl Default for App {
             show_review: true,
             show_pass: false,
             copied: false,
+            db: None,
+            saved: None,
+            pdf_saved: None,
             preview: Preview::new(),
             code_view: CodeView::default(),
             // Debug builds only: ADA_SOURCE_TAB=1 opens the HTML source tab (for testing).
@@ -313,6 +325,87 @@ struct Palette {
     review: Color32,
     pass: Color32,
     muted: Color32,
+}
+
+/// A file to open, or to show in Finder.
+pub enum FileAction {
+    Open(std::path::PathBuf),
+    Reveal(std::path::PathBuf),
+}
+
+impl FileAction {
+    fn run(self) {
+        let mut cmd = std::process::Command::new("open");
+        match self {
+            FileAction::Open(p) => cmd.arg(p),
+            FileAction::Reveal(p) => cmd.arg("-R").arg(p),
+        };
+        let _ = cmd.spawn();
+    }
+}
+
+/// Notes on saving to the scan database and saving a PDF, with buttons to open or show
+/// the files. Returns the button pressed.
+pub fn save_notes(ui: &mut egui::Ui, saved: &Option<Result<i64, String>>, pdf: &Option<Result<std::path::PathBuf, String>>) -> Option<FileAction> {
+    if saved.is_none() && pdf.is_none() {
+        return None;
+    }
+    let pal = palette(ui.visuals().dark_mode);
+    let mut action = None;
+    ui.horizontal_wrapped(|ui| {
+        match saved {
+            Some(Ok(id)) => {
+                ui.label(RichText::new(format!("✔ Saved to the scan database (scan #{id})")).small().color(pal.muted));
+                if let Some(path) = db::default_path() {
+                    if ui.small_button("Show in Finder").on_hover_text(path.display().to_string()).clicked() {
+                        action = Some(FileAction::Reveal(path));
+                    }
+                }
+            }
+            Some(Err(e)) => {
+                ui.label(RichText::new(format!("✖ Not saved to the scan database: {e}")).small().color(pal.fail));
+            }
+            None => {}
+        }
+        if saved.is_some() && pdf.is_some() {
+            ui.separator();
+        }
+        match pdf {
+            Some(Ok(path)) => {
+                let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                ui.label(RichText::new(format!("✔ PDF saved: {name}")).small().color(pal.muted));
+                if ui.small_button("Open").clicked() {
+                    action = Some(FileAction::Open(path.clone()));
+                }
+                if ui.small_button("Show in Finder").on_hover_text(path.display().to_string()).clicked() {
+                    action = Some(FileAction::Reveal(path.clone()));
+                }
+            }
+            Some(Err(e)) => {
+                ui.label(RichText::new(format!("✖ PDF not saved: {e}")).small().color(pal.fail));
+            }
+            None => {}
+        }
+    });
+    action
+}
+
+/// Asks where to save a PDF report, then builds it and writes it there. `None` if cancelled.
+fn save_pdf(default_name: &str, build: impl FnOnce() -> Vec<u8>) -> Option<Result<std::path::PathBuf, String>> {
+    let path = rfd::FileDialog::new()
+        .set_title("Save PDF report")
+        .add_filter("PDF", &["pdf"])
+        .set_file_name(default_name)
+        .save_file()?;
+    Some(std::fs::write(&path, build()).map(|_| path.clone()).map_err(|e| format!("Could not write {}: {e}", path.display())))
+}
+
+/// "WCAG report - example.com - 2026-12-15.pdf"
+fn pdf_name(url: &str, created: &str) -> String {
+    let host = url::Url::parse(url).ok().and_then(|u| u.host_str().map(str::to_string)).unwrap_or_else(|| "page".into());
+    let date = created.split(' ').next().unwrap_or("");
+    let name = format!("WCAG report - {host} - {date}.pdf");
+    name.chars().map(|c| if matches!(c, '/' | ':' | '\\') { '-' } else { c }).collect()
 }
 
 fn palette(dark: bool) -> Palette {
@@ -378,10 +471,60 @@ impl App {
         matches!(self.state, ScanState::Scanning)
     }
 
+    /// Saves a finished scan to the database, opening it first if needed.
+    fn save_scan(&mut self, kind: &str, pages: &[db::PageRecord]) -> Result<i64, String> {
+        let (version, level, depth) = match kind {
+            "list" => self.batch.scanned_as().unwrap_or((self.version, self.level, 1)),
+            _ => (self.version, self.level, 1),
+        };
+        let db = self.db.get_or_insert_with(db::Db::open_default).as_mut().map_err(|e| e.clone())?;
+        db.save_scan(kind, version, level, depth, pages)
+    }
+
+    /// Saves the list run that just ended (the pages it got to) to the database.
+    fn save_list_run(&mut self) {
+        let rows = std::mem::take(&mut self.batch.rows);
+        let scanned: Vec<usize> = (0..rows.len()).filter(|&i| rows[i].result.is_some()).collect();
+        let index_of = |i: usize| scanned.iter().position(|&j| j == i);
+        let records: Vec<db::PageRecord> = scanned
+            .iter()
+            .map(|&i| {
+                let r = &rows[i];
+                db::PageRecord { url: &r.url, result: r.result.as_ref().expect("scanned"), depth: r.depth, found_on: r.found_on.and_then(index_of) }
+            })
+            .collect();
+        let saved = if records.is_empty() { None } else { Some(self.save_scan("list", &records)) };
+        drop(records);
+        self.batch.rows = rows;
+        self.batch.saved = saved;
+    }
+
+    /// Saves a PDF report of the one-page results shown.
+    fn save_page_pdf(&mut self) {
+        let ScanState::Done(report) = &self.state else { return };
+        let created = db::local_now();
+        if let Some(result) = save_pdf(&pdf_name(&report.final_url, &created), || report_pdf::page_report(report, &created)) {
+            self.pdf_saved = Some(result);
+        }
+    }
+
+    /// Saves a PDF report of the list run.
+    fn save_list_pdf(&mut self) {
+        let Some((version, level, depth)) = self.batch.scanned_as() else { return };
+        let created = db::local_now();
+        let first = self.batch.rows.first().map(|r| r.url.clone()).unwrap_or_default();
+        let rows = &self.batch.rows;
+        if let Some(result) = save_pdf(&pdf_name(&first, &created), || report_pdf::list_report(rows, version, level, depth, &created)) {
+            self.batch.pdf = Some(result);
+        }
+    }
+
     fn start_scan(&mut self, ctx: &egui::Context) {
         if self.is_scanning() {
             return;
         }
+        self.saved = None;
+        self.pdf_saved = None;
         let (tx, rx) = channel();
         let url = self.url.clone();
         let version = self.version;
@@ -407,6 +550,8 @@ impl App {
     fn poll(&mut self, ctx: &egui::Context) {
         if let Some(rx) = &self.rx {
             if let Ok(result) = rx.try_recv() {
+                let url = self.url.trim().to_string();
+                self.saved = Some(self.save_scan("page", &[db::PageRecord { url: &url, result: &result, depth: 1, found_on: None }]));
                 self.state = match result {
                     Ok(r) => ScanState::Done(r),
                     Err(e) => ScanState::Failed(e),
@@ -708,11 +853,19 @@ impl App {
         let single = self.scan_mode == ScanMode::Single;
 
         let mut trigger = false;
-        ui.horizontal(|ui| {
+        // How wide the controls after the URL field were last frame, so the field leaves them
+        // room. Measured rather than fixed, so it stays right when controls change.
+        let rest_id = egui::Id::unique("scan-controls-rest-width");
+        let rest_width = ui.data(|d| d.get_temp::<f32>(rest_id)).unwrap_or(640.0);
+        // Room kept for the spinner and "Scanning…", which come and go without resizing the field.
+        const SCANNING_ROOM: f32 = 100.0;
+        // Wraps onto a second line if the window is too narrow even for the smallest URL field.
+        ui.horizontal_wrapped(|ui| {
             let scanning = self.is_scanning();
+            let mut rest_start = None;
             if single {
                 let label = ui.label("URL:");
-                let width = (ui.available_width() - 500.0).max(160.0);
+                let width = (ui.available_width() - rest_width - SCANNING_ROOM).max(160.0);
                 let edit = ui
                     .add_enabled(
                         !scanning,
@@ -724,6 +877,7 @@ impl App {
                 if edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                     trigger = true;
                 }
+                rest_start = Some(edit.rect.right());
             }
 
             let ver_label = ui.label("WCAG:");
@@ -814,6 +968,13 @@ impl App {
                     self.cancel_link_check();
                 }
             }
+            if let Some(start) = rest_start {
+                let used = ui.min_rect().right() - start;
+                if used > 0.0 && (used - rest_width).abs() > 0.5 {
+                    ui.data_mut(|d| d.insert_temp(rest_id, used));
+                    ui.ctx().request_repaint();
+                }
+            }
             if scanning {
                 ui.spinner();
                 ui.label("Scanning…");
@@ -876,6 +1037,7 @@ impl App {
         ui.label(verdict.strong().size(16.0));
 
         let text = report.to_text();
+        let mut save_pdf_clicked = false;
         ui.horizontal(|ui| {
             ui.checkbox(&mut self.show_fail, RichText::new(format!("Failed ({fails})")).color(pal.fail));
             ui.checkbox(&mut self.show_review, RichText::new(format!("Needs review ({reviews})")).color(pal.review));
@@ -887,13 +1049,26 @@ impl App {
                 report.total(Severity::Warning)
             ));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui
+                    .button("Save PDF report…")
+                    .on_hover_text("Save a PDF report of this page's results: failures, items to review and passed criteria")
+                    .clicked()
+                {
+                    save_pdf_clicked = true;
+                }
                 if ui.button(if self.copied { "Copied ✔" } else { "Copy report" }).clicked() {
                     ui.ctx().copy_text(text);
                     self.copied = true;
                 }
             });
         });
+        if let Some(a) = save_notes(ui, &self.saved, &self.pdf_saved) {
+            a.run();
+        }
         ui.add_space(4.0);
+        if save_pdf_clicked {
+            self.save_page_pdf();
+        }
     }
 
     /// Draws the results list. Returns the finding the user clicked, if any.
@@ -1210,6 +1385,9 @@ impl App {
     fn open_batch_report(&mut self, i: usize, ctx: &egui::Context) {
         let Some(report) = self.batch.report(i).cloned() else { return };
         self.viewing_batch = Some(i);
+        // It was saved with its list; notes here are about this page only.
+        self.saved = None;
+        self.pdf_saved = None;
         self.url = report.final_url.clone();
         self.rx = None;
         self.cancel_link_check();
@@ -1235,6 +1413,8 @@ impl App {
             match self.batch.ui(ui, self.version, self.level, self.depth) {
                 Some(batch::Action::Start) => self.batch.start(self.version, self.level, self.depth, ui.ctx()),
                 Some(batch::Action::Open(i)) => self.open_batch_report(i, ui.ctx()),
+                Some(batch::Action::SavePdf) => self.save_list_pdf(),
+                Some(batch::Action::File(a)) => a.run(),
                 None => {}
             }
             return;
@@ -1346,6 +1526,9 @@ impl eframe::App for App {
         // Keep polling the scans so they complete even while another tool is shown.
         self.poll(ui.ctx());
         self.batch.poll();
+        if self.batch.take_finished() {
+            self.save_list_run();
+        }
         if self.batch.take_autostart() {
             self.batch.start(self.version, self.level, self.depth, ui.ctx());
         }

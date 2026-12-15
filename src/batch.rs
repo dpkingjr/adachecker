@@ -138,13 +138,27 @@ pub enum PageResult {
     Error,
 }
 
+/// How a scanned page came out, in words (for CSV and the database).
+pub fn page_result_text(result: &ScanResult) -> &'static str {
+    match scanned_result(result) {
+        PageResult::Queued => "not scanned",
+        PageResult::Fails => "fails",
+        PageResult::Review => "needs review",
+        PageResult::Passes => "no failures",
+        PageResult::Error => "error",
+    }
+}
+
 pub fn page_result(row: &Option<ScanResult>) -> PageResult {
-    match row {
-        None => PageResult::Queued,
-        Some(Err(_)) => PageResult::Error,
-        Some(Ok(r)) if r.outcomes(Outcome::Fail) > 0 => PageResult::Fails,
-        Some(Ok(r)) if r.outcomes(Outcome::Review) > 0 => PageResult::Review,
-        Some(Ok(_)) => PageResult::Passes,
+    row.as_ref().map_or(PageResult::Queued, scanned_result)
+}
+
+fn scanned_result(result: &ScanResult) -> PageResult {
+    match result {
+        Err(_) => PageResult::Error,
+        Ok(r) if r.outcomes(Outcome::Fail) > 0 => PageResult::Fails,
+        Ok(r) if r.outcomes(Outcome::Review) > 0 => PageResult::Review,
+        Ok(_) => PageResult::Passes,
     }
 }
 
@@ -161,6 +175,12 @@ pub struct BatchScan {
     seen: HashSet<String>,
     /// The run reached `MAX_PAGES` and stopped adding linked pages.
     capped: bool,
+    /// Set when a run ends, until `take_finished` is called (to save it to the database).
+    finished: bool,
+    /// What happened when the last run was saved to the database.
+    pub saved: Option<Result<i64, String>>,
+    /// What happened when a PDF report was last saved.
+    pub pdf: Option<Result<std::path::PathBuf, String>>,
     started: Option<Instant>,
     took: Option<Duration>,
     stopping: bool,
@@ -202,6 +222,10 @@ pub enum Action {
     Start,
     /// Open page `i`'s full results in the one-page view.
     Open(usize),
+    /// Save the results as a PDF report.
+    SavePdf,
+    /// Open or show a file (the database or a saved PDF).
+    File(crate::FileAction),
 }
 
 impl BatchScan {
@@ -247,6 +271,8 @@ impl BatchScan {
         self.stopping = false;
         self.scanned_as = Some((version, level));
         self.copied = false;
+        self.saved = None;
+        self.pdf = None;
     }
 
     /// Collects finished scans and queues the pages they link to; called every frame
@@ -279,6 +305,7 @@ impl BatchScan {
         if finished {
             self.took = self.started.map(|s| s.elapsed());
             self.run = None;
+            self.finished = true;
         }
     }
 
@@ -322,6 +349,16 @@ impl BatchScan {
         }
     }
 
+    /// True once after each run ends.
+    pub fn take_finished(&mut self) -> bool {
+        std::mem::take(&mut self.finished)
+    }
+
+    /// The WCAG version, level and depth of the current/last run.
+    pub fn scanned_as(&self) -> Option<(Version, Level, usize)> {
+        self.scanned_as.map(|(v, l)| (v, l, self.max_depth))
+    }
+
     pub fn report(&self, i: usize) -> Option<&Report> {
         self.rows.get(i).and_then(|r| r.result.as_ref()).and_then(|r| r.as_ref().ok())
     }
@@ -335,13 +372,7 @@ impl BatchScan {
         let mut out = String::from("url,result,failed_criteria,needs_review,errors,warnings,page_title,final_url,wcag,depth,found_on,error\n");
         for Row { url, result: row, depth, found_on } in &self.rows {
             let found_on = found_on.and_then(|j| self.rows.get(j)).map(|r| links::csv(&r.url)).unwrap_or_default();
-            let result = match page_result(row) {
-                PageResult::Queued => "not scanned",
-                PageResult::Fails => "fails",
-                PageResult::Review => "needs review",
-                PageResult::Passes => "no failures",
-                PageResult::Error => "error",
-            };
+            let result = row.as_ref().map_or("not scanned", page_result_text);
             let line = match row {
                 Some(Ok(r)) => [
                     links::csv(url),
@@ -380,8 +411,8 @@ impl BatchScan {
                 }
             });
         egui::CentralPanel::default().show(ui, |ui| {
-            if let Some(i) = self.results_pane(ui) {
-                action = Some(Action::Open(i));
+            if let Some(a) = self.results_pane(ui) {
+                action = Some(a);
             }
         });
         action
@@ -443,8 +474,8 @@ impl BatchScan {
         start
     }
 
-    /// Returns the page whose row was clicked.
-    fn results_pane(&mut self, ui: &mut egui::Ui) -> Option<usize> {
+    /// Returns what the user asked for: a page to open, a PDF, or a file to show.
+    fn results_pane(&mut self, ui: &mut egui::Ui) -> Option<Action> {
         let c = colors(ui.visuals().dark_mode);
         ui.add_space(6.0);
         ui.heading("Results");
@@ -490,10 +521,22 @@ impl BatchScan {
         if self.capped {
             ui.label(RichText::new(format!("⚠ Stopped following links at {MAX_PAGES} pages.")).small().color(c.review));
         }
+        let mut action = None;
+        if let Some(a) = crate::save_notes(ui, &self.saved, &self.pdf) {
+            action = Some(Action::File(a));
+        }
         ui.horizontal(|ui| {
             ui.checkbox(&mut self.only_problems, "Only pages with problems");
             ui.label(RichText::new("Click a page to open its full results.").small().color(c.muted));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui
+                    .add_enabled(!self.is_running() && done > 0, egui::Button::new("Save PDF report…"))
+                    .on_hover_text("Save a PDF report: a summary of every page, then each page's failures and items to review")
+                    .on_disabled_hover_text("Available when the scan has finished")
+                    .clicked()
+                {
+                    action = Some(Action::SavePdf);
+                }
                 if ui
                     .button(if self.copied { "Copied ✔" } else { "Copy as CSV" })
                     .on_hover_text("Copy one line per page, for a spreadsheet")
@@ -511,7 +554,7 @@ impl BatchScan {
             .collect();
         if shown.is_empty() {
             ui.label(RichText::new("No pages with problems.").color(c.pass));
-            return None;
+            return action;
         }
 
         let mut clicked = None;
@@ -607,7 +650,7 @@ impl BatchScan {
                     }
                 });
             });
-        clicked
+        clicked.map(Action::Open).or(action)
     }
 }
 
