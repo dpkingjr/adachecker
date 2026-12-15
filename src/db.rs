@@ -10,7 +10,8 @@ use rusqlite::{Connection, params};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-pub const FILE_NAME: &str = "scan-results.sqlite";
+/// Debug builds keep their own database, so testing never mixes with real scan history.
+pub const FILE_NAME: &str = if cfg!(debug_assertions) { "scan-results.debug.sqlite" } else { "scan-results.sqlite" };
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS scans (

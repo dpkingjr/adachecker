@@ -29,7 +29,7 @@ To install the app, drag it to `/Applications`. The bundle is built for the arch
 
 ## Using the app
 
-Enter a URL (the scheme is optional and defaults to `https://`) or an absolute local `.html` file path. Pick a WCAG version and level, then press **Scan** or Enter.
+Enter a URL (the scheme is optional and defaults to `https://`) or an absolute local `.html` file path. Pick a WCAG version and level, then press **Go**, next to the address field, or Return.
 
 ## Scanning a list of pages
 
@@ -51,13 +51,13 @@ Choose **Scan: List of pages** at the top of the WCAG Scanner to scan many pages
   - Only links to the same site are followed (`www.` is ignored), and each page is scanned once.
   - Links to files such as PDFs, images and documents are skipped.
   - A run stops adding pages at 500.
-  - In **One page** mode with a depth above 1, **Scan** switches to the list view, with the page as the starting point.
+  - In **One page** mode with a depth above 1, **Go** switches to the list view, with the page as the starting point.
   - The table gets a **Depth** column, and hovering an address shows the page it was found on. The CSV gains `depth` and `found_on` columns.
 - **Click a page** to open its full results in the normal one-page view, with the page preview, HTML source, Links tab and link checking. **← Back to list** returns to the table, and the list and its results are kept while you switch between views.
 
 ## Saved results and PDF reports
 
-**Scan database.** Every finished scan is saved to a SQLite database, `scan-results.sqlite`, in the app's data folder: `~/Library/Application Support/ADA Checker/` on macOS. This covers both a one-page scan and a list run; a stopped run saves the pages it reached. A note under the results confirms each save, and its **Show in Finder** button shows the file. Any SQLite tool can open the database. Its tables are:
+**Scan database.** Every finished scan is saved to a SQLite database, `scan-results.sqlite`, in the app's data folder: `~/Library/Application Support/ADA-Checker/` on macOS. Debug builds use `scan-results.debug.sqlite` instead, so testing stays out of your real history. This covers both a one-page scan and a list run; a stopped run saves the pages it reached. A note under the results confirms each save, and its **Show in Finder** button shows the file. Any SQLite tool can open the database. Its tables are:
 
 | Table | One row per | Contents |
 |---|---|---|
@@ -105,7 +105,7 @@ Broken links aren't a WCAG success criterion, so they don't affect the conforman
 
 ## Page preview
 
-The right-hand panel shows the page in an embedded browser: WKWebView on macOS, through [`wry`](https://github.com/tauri-apps/wry). It starts loading as soon as you press **Scan**. Click a finding in the results list, or focus it with Tab and press Space, and the preview:
+The right-hand panel shows the page in an embedded browser: WKWebView on macOS, through [`wry`](https://github.com/tauri-apps/wry). It starts loading as soon as you press **Go**. Click a finding in the results list, or focus it with Tab and press Space, and the preview:
 
 - scrolls to the element and outlines it in red (error) or amber (warning), with the criterion and message as a caption
 - dims the rest of the page

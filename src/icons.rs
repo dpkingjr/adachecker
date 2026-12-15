@@ -9,6 +9,7 @@ use eframe::egui::{self, RichText, Widget, WidgetInfo};
 
 pub const ARROW_CLOCKWISE: &str = "\u{E036}";
 pub const ARROW_LEFT: &str = "\u{E058}";
+pub const ARROW_RIGHT: &str = "\u{E06C}";
 pub const ARROW_SQUARE_OUT: &str = "\u{E5DE}";
 pub const ARROW_U_UP_LEFT: &str = "\u{E08A}";
 pub const BROOM: &str = "\u{EC54}";

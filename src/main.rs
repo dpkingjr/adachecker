@@ -270,7 +270,7 @@ impl Default for App {
             },
             viewing_batch: None,
             debug_open_batch: if cfg!(debug_assertions) { std::env::var("ADA_OPEN_BATCH").ok().and_then(|v| v.parse().ok()) } else { None },
-            url: String::new(),
+            url: if cfg!(debug_assertions) { std::env::var("ADA_SCAN").unwrap_or_default() } else { String::new() },
             // WCAG 2.1 AA is the standard referenced by the ADA Title II rule.
             version: Version::V2_1,
             level: Level::AA,
@@ -315,7 +315,8 @@ impl Default for App {
             selected_link: None,
             debug_select_link: if cfg!(debug_assertions) { std::env::var("ADA_SELECT_LINK").ok().and_then(|v| v.parse().ok()) } else { None },
             selected: None,
-            scan_on_start: false,
+            // Debug builds only: ADA_SCAN=address scans that page on launch (for testing).
+            scan_on_start: cfg!(debug_assertions) && std::env::var_os("ADA_SCAN").is_some(),
             auto_select: cfg!(debug_assertions) && std::env::var_os("ADA_SELECT_FIRST").is_some(),
         }
     }
@@ -359,7 +360,7 @@ pub fn save_notes(ui: &mut egui::Ui, saved: &Option<Result<i64, String>>, pdf: &
             Some(Ok(id)) => {
                 ui.label(RichText::new(format!("✔ Saved to the scan database (scan #{id})")).small().color(pal.muted));
                 if let Some(path) = db::default_path() {
-                    if ui.add(icons::button(icons::FOLDER_OPEN, "Show in Finder").small()).on_hover_text(path.display().to_string()).clicked() {
+                    if ui.add(icons::button(icons::FOLDER_OPEN, "Show in Finder")).on_hover_text(path.display().to_string()).clicked() {
                         action = Some(FileAction::Reveal(path));
                     }
                 }
@@ -376,10 +377,10 @@ pub fn save_notes(ui: &mut egui::Ui, saved: &Option<Result<i64, String>>, pdf: &
             Some(Ok(path)) => {
                 let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                 ui.label(RichText::new(format!("✔ PDF saved: {name}")).small().color(pal.muted));
-                if ui.add(icons::button(icons::ARROW_SQUARE_OUT, "Open").small()).clicked() {
+                if ui.add(icons::button(icons::ARROW_SQUARE_OUT, "Open")).clicked() {
                     action = Some(FileAction::Open(path.clone()));
                 }
-                if ui.add(icons::button(icons::FOLDER_OPEN, "Show in Finder").small()).on_hover_text(path.display().to_string()).clicked() {
+                if ui.add(icons::button(icons::FOLDER_OPEN, "Show in Finder")).on_hover_text(path.display().to_string()).clicked() {
                     action = Some(FileAction::Reveal(path.clone()));
                 }
             }
@@ -636,7 +637,7 @@ impl App {
         let mut open = false;
         ui.horizontal(|ui| {
             ui.label(RichText::new(text).strong().color(color));
-            if !report.links.is_empty() && ui.add(icons::button(icons::LINK, "Show links").small()).clicked() {
+            if !report.links.is_empty() && ui.add(icons::button(icons::LINK, "Show links")).clicked() {
                 open = true;
             }
         });
@@ -677,7 +678,7 @@ impl App {
             let label = ui.label("Filter:");
             ui.add(egui::TextEdit::singleline(&mut self.link_filter).hint_text("link text or address").desired_width(240.0))
                 .labelled_by(label.id);
-            if !self.link_filter.is_empty() && ui.add(icons::button(icons::X, "Clear filter").small().icon_only()).clicked() {
+            if !self.link_filter.is_empty() && ui.add(icons::button(icons::X, "Clear filter").icon_only()).clicked() {
                 self.link_filter.clear();
             }
             if started {
@@ -876,7 +877,16 @@ impl App {
                             .desired_width(width),
                     )
                     .labelled_by(label.id);
+                // Enter in the field does what Go does.
                 if edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                    trigger = true;
+                }
+                let list_busy = self.depth > 1 && self.batch.is_running();
+                let go = ui
+                    .add_enabled(!scanning && !list_busy && !self.url.trim().is_empty(), icons::button(icons::ARROW_RIGHT, "Go").strong())
+                    .on_hover_text("Scan this page (or press Return in the address field)")
+                    .on_disabled_hover_text(if scanning || list_busy { "A scan is already running" } else { "Enter a URL first" });
+                if go.clicked() {
                     trigger = true;
                 }
                 rest_start = Some(edit.rect.right());
@@ -942,18 +952,6 @@ impl App {
                 self.depth_changed = true;
             }
 
-            if single {
-                let list_busy = self.depth > 1 && self.batch.is_running();
-                let scan_btn = ui
-                    .add_enabled(
-                        !scanning && !list_busy && !self.url.trim().is_empty(),
-                        icons::button(icons::MAGNIFYING_GLASS, "Scan").strong(),
-                    )
-                    .on_disabled_hover_text(if scanning || list_busy { "A scan is already running" } else { "Enter a URL first" });
-                if scan_btn.clicked() {
-                    trigger = true;
-                }
-            }
             ui.checkbox(&mut self.show_preview, "Preview")
                 .on_hover_text("Show the page preview and HTML source panel, highlighting the selected finding");
             if ui
@@ -1001,7 +999,7 @@ impl App {
         let pal = palette(ui.visuals().dark_mode);
         let ScanState::Done(report) = &self.state else { return };
         ui.separator();
-        egui::Grid::new("summary").num_columns(2).spacing([12.0, 4.0]).show(ui, |ui| {
+        egui::Grid::new("summary").num_columns(2).spacing([12.0, 4.0]).min_row_height(18.0).show(ui, |ui| {
             ui.label(RichText::new("Page").strong());
             ui.label(report.page_title.as_deref().unwrap_or("(no title)"));
             ui.end_row();
@@ -1415,6 +1413,13 @@ impl App {
     }
 
     fn accessibility_ui(&mut self, ui: &mut egui::Ui, frame: &eframe::Frame) {
+        // Bigger buttons and controls on this page.
+        {
+            let style = ui.style_mut();
+            style.spacing.button_padding = egui::vec2(10.0, 5.0);
+            style.spacing.interact_size.y = 30.0;
+            style.text_styles.insert(egui::TextStyle::Button, egui::FontId::proportional(15.0));
+        }
         if self.scan_mode == ScanMode::List && self.viewing_batch.is_none() {
             // The list view: the pasted pages and a summary row per page.
             egui::Panel::top("controls").show(ui, |ui| self.controls(ui));

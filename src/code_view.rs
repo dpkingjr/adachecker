@@ -164,7 +164,7 @@ impl CodeView {
             );
             if let Some((range, _)) = &self.highlight {
                 ui.label(RichText::new(format!("· selected: line {}", doc.line_of(range.start) + 1)).small().color(c.gutter));
-                if ui.add(crate::icons::button(crate::icons::CROSSHAIR, "Jump to selection").small()).clicked() {
+                if ui.add(crate::icons::button(crate::icons::CROSSHAIR, "Jump to selection")).clicked() {
                     self.scroll_to = Some(range.start);
                 }
             }
