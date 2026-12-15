@@ -2,6 +2,7 @@ mod batch;
 mod checks;
 mod code_view;
 mod db;
+mod history;
 mod dialog;
 mod icons;
 mod link_checker_ui;
@@ -119,6 +120,8 @@ enum Origin {
 enum ScanMode {
     Single,
     List,
+    /// Scans saved in the scan database.
+    History,
 }
 
 /// The tabs of the results area.
@@ -171,6 +174,10 @@ struct App {
     pdf_save: Option<PdfSave>,
     /// Put the keyboard focus in the URL field on the next frame.
     focus_url: bool,
+    /// The saved scans list.
+    history: history::History,
+    /// Set when the one-page results shown were reopened from the scan database.
+    reopened: Option<String>,
     preview: Preview,
     code_view: CodeView,
     side_tab: SideTab,
@@ -300,6 +307,8 @@ impl Default for App {
             pdf_saved: None,
             pdf_save: None,
             focus_url: false,
+            history: history::History::default(),
+            reopened: None,
             preview: Preview::new(),
             code_view: CodeView::default(),
             // Debug builds only: ADA_SOURCE_TAB=1 opens the HTML source tab (for testing).
@@ -507,6 +516,7 @@ impl App {
             "list" => self.batch.scanned_as().unwrap_or((self.version, self.level, 1)),
             _ => (self.version, self.level, 1),
         };
+        self.history.stale = true;
         let db = self.db.get_or_insert_with(db::Db::open_default).as_mut().map_err(|e| e.clone())?;
         db.save_scan(kind, version, level, depth, pages)
     }
@@ -590,6 +600,10 @@ impl App {
         self.pdf_saved = None;
         self.viewing_batch = None;
         self.batch.reset();
+        self.reopened = None;
+        if self.scan_mode == ScanMode::History {
+            self.scan_mode = ScanMode::Single;
+        }
         self.focus_url = true;
     }
 
@@ -605,12 +619,55 @@ impl App {
         self.recent_urls_changed = true;
     }
 
+    /// Shows a scan reopened from the scan database: a one-page scan in the one-page view,
+    /// a list run in the list view. The WCAG settings for new scans are left as they are.
+    fn open_saved(&mut self, scan: db::LoadedScan, ctx: &egui::Context) {
+        let s = &scan.summary;
+        let note = format!("scan #{} from {}", s.id, s.scanned_at);
+        if s.kind == "list" {
+            let depth = s.depth;
+            self.batch.load_saved(scan.pages, scan.version, scan.level, depth, note);
+            self.scan_mode = ScanMode::List;
+            self.viewing_batch = None;
+            return;
+        }
+        let Some(page) = scan.pages.into_iter().next() else { return };
+        self.rx = None;
+        self.cancel_link_check();
+        self.selected = None;
+        self.code_view.clear();
+        self.results_tab = ResultsTab::Wcag;
+        self.copied = false;
+        self.saved = None;
+        self.pdf_saved = None;
+        self.url = page.url;
+        self.state = match page.result {
+            Ok(r) => ScanState::Done(r),
+            Err(e) => ScanState::Failed(e),
+        };
+        self.reopened = Some(note);
+        self.scan_mode = ScanMode::Single;
+        self.viewing_batch = None;
+        self.publish_marks();
+        if let ScanState::Done(r) = &self.state {
+            if let Ok(u) = scanner::normalize_url(&r.final_url) {
+                self.preview.navigate(u);
+            }
+            if self.check_links {
+                self.start_link_check(ctx);
+            }
+        } else {
+            self.preview.clear();
+        }
+    }
+
     fn start_scan(&mut self, ctx: &egui::Context) {
         if self.is_scanning() {
             return;
         }
         self.saved = None;
         self.pdf_saved = None;
+        self.reopened = None;
         let (tx, rx) = channel();
         let url = self.url.clone();
         let version = self.version;
@@ -928,6 +985,15 @@ impl App {
                 self.scan_mode = ScanMode::List;
                 self.viewing_batch = None;
             }
+            if ui
+                .add(icons::tab(self.scan_mode == ScanMode::History, icons::CLOCK_COUNTER_CLOCKWISE, "History"))
+                .on_hover_text("Scans saved in the scan database: open one to see its results again")
+                .clicked()
+            {
+                self.scan_mode = ScanMode::History;
+                self.viewing_batch = None;
+                self.history.stale = true;
+            }
             ui.separator();
             let busy = self.is_scanning() || self.batch.is_running();
             if ui
@@ -962,169 +1028,172 @@ impl App {
         let rest_width = ui.data(|d| d.get_temp::<f32>(rest_id)).unwrap_or(640.0);
         // Room kept for the spinner and "Scanning…", which come and go without resizing the field.
         const SCANNING_ROOM: f32 = 100.0;
-        // Wraps onto a second line if the window is too narrow even for the smallest URL field.
-        ui.horizontal_wrapped(|ui| {
-            let scanning = self.is_scanning();
-            let mut rest_start = None;
-            if single {
-                let label = ui.label("URL:");
-                let width = (ui.available_width() - rest_width - SCANNING_ROOM).max(160.0);
-                let edit = ui
-                    .add_enabled(
-                        !scanning,
-                        egui::TextEdit::singleline(&mut self.url)
-                            .hint_text("https://example.com")
-                            .desired_width(width),
-                    )
-                    .labelled_by(label.id);
-                if std::mem::take(&mut self.focus_url) {
-                    edit.request_focus();
-                }
-                // Enter in the field does what Go does.
-                if edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                    trigger = true;
-                }
-                // Recent addresses: a list under the field, opened with the ▾ button or the
-                // Down arrow key in the field.
-                let caret = ui.add_enabled(!scanning, icons::button(icons::CARET_DOWN, "Recent URLs").icon_only());
-                let open = if caret.clicked() {
-                    Some(egui::containers::SetOpenCommand::Toggle)
-                } else if edit.has_focus() && ui.input(|i| i.key_pressed(egui::Key::ArrowDown)) {
-                    Some(egui::containers::SetOpenCommand::Bool(true))
-                } else {
-                    None
-                };
-                let mut picked = None;
-                let mut clear = false;
-                let list_width = caret.rect.right() - edit.rect.left();
-                egui::Popup::menu(&edit)
-                    .id(egui::Id::unique("recent-urls"))
-                    .open_memory(open)
-                    .width(list_width)
-                    .show(|ui| {
-                        // As wide as the field (the popup's own width is only a minimum).
-                        ui.set_min_width(list_width - 2.0 * ui.spacing().menu_margin.leftf());
-                        if self.recent_urls.is_empty() {
-                            ui.label(RichText::new("No recent URLs yet. Each page you scan is added here.").color(palette(ui.visuals().dark_mode).muted));
-                            return;
-                        }
-                        for url in &self.recent_urls {
-                            if ui.add(egui::Button::new(url.as_str()).truncate()).on_hover_text(url.as_str()).clicked() {
-                                picked = Some(url.clone());
+        // History has no address or WCAG settings: it lists saved scans.
+        if self.scan_mode != ScanMode::History {
+            // Wraps onto a second line if the window is too narrow even for the smallest URL field.
+            ui.horizontal_wrapped(|ui| {
+                let scanning = self.is_scanning();
+                let mut rest_start = None;
+                if single {
+                    let label = ui.label("URL:");
+                    let width = (ui.available_width() - rest_width - SCANNING_ROOM).max(160.0);
+                    let edit = ui
+                        .add_enabled(
+                            !scanning,
+                            egui::TextEdit::singleline(&mut self.url)
+                                .hint_text("https://example.com")
+                                .desired_width(width),
+                        )
+                        .labelled_by(label.id);
+                    if std::mem::take(&mut self.focus_url) {
+                        edit.request_focus();
+                    }
+                    // Enter in the field does what Go does.
+                    if edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                        trigger = true;
+                    }
+                    // Recent addresses: a list under the field, opened with the ▾ button or the
+                    // Down arrow key in the field.
+                    let caret = ui.add_enabled(!scanning, icons::button(icons::CARET_DOWN, "Recent URLs").icon_only());
+                    let open = if caret.clicked() {
+                        Some(egui::containers::SetOpenCommand::Toggle)
+                    } else if edit.has_focus() && ui.input(|i| i.key_pressed(egui::Key::ArrowDown)) {
+                        Some(egui::containers::SetOpenCommand::Bool(true))
+                    } else {
+                        None
+                    };
+                    let mut picked = None;
+                    let mut clear = false;
+                    let list_width = caret.rect.right() - edit.rect.left();
+                    egui::Popup::menu(&edit)
+                        .id(egui::Id::unique("recent-urls"))
+                        .open_memory(open)
+                        .width(list_width)
+                        .show(|ui| {
+                            // As wide as the field (the popup's own width is only a minimum).
+                            ui.set_min_width(list_width - 2.0 * ui.spacing().menu_margin.leftf());
+                            if self.recent_urls.is_empty() {
+                                ui.label(RichText::new("No recent URLs yet. Each page you scan is added here.").color(palette(ui.visuals().dark_mode).muted));
+                                return;
                             }
+                            for url in &self.recent_urls {
+                                if ui.add(egui::Button::new(url.as_str()).truncate()).on_hover_text(url.as_str()).clicked() {
+                                    picked = Some(url.clone());
+                                }
+                            }
+                            ui.separator();
+                            if ui.add(icons::button(icons::TRASH, "Clear recent URLs")).on_hover_text("Empty this list. Your saved scans stay in the scan database.").clicked() {
+                                clear = true;
+                            }
+                        });
+                    if let Some(url) = picked {
+                        self.url = url;
+                        self.focus_url = true;
+                    }
+                    if clear {
+                        self.recent_urls.clear();
+                        self.recent_urls_changed = true;
+                    }
+                    let list_busy = self.depth > 1 && self.batch.is_running();
+                    let go = ui
+                        .add_enabled(!scanning && !list_busy && !self.url.trim().is_empty(), icons::button(icons::ARROW_RIGHT, "Go").strong())
+                        .on_hover_text("Scan this page (or press Return in the address field)")
+                        .on_disabled_hover_text(if scanning || list_busy { "A scan is already running" } else { "Enter a URL first" });
+                    if go.clicked() {
+                        trigger = true;
+                    }
+                    rest_start = Some(edit.rect.right());
+                }
+
+                let ver_label = ui.label("WCAG:");
+                egui::ComboBox::from_id_salt("wcag-version")
+                    .selected_text(self.version.to_string())
+                    .width(60.0)
+                    .show_ui(ui, |ui| {
+                        for v in Version::ALL {
+                            let desc = match v {
+                                Version::V2_0 => "2.0 (2008, Section 508)",
+                                Version::V2_1 => "2.1 (2018, ADA Title II / EN 301 549)",
+                                Version::V2_2 => "2.2 (2023, latest)",
+                            };
+                            ui.selectable_value(&mut self.version, v, desc);
                         }
-                        ui.separator();
-                        if ui.add(icons::button(icons::TRASH, "Clear recent URLs")).on_hover_text("Empty this list. Your saved scans stay in the scan database.").clicked() {
-                            clear = true;
+                    })
+                    .response
+                    .labelled_by(ver_label.id);
+
+                let lvl_label = ui.label("Level:");
+                egui::ComboBox::from_id_salt("wcag-level")
+                    .selected_text(self.level.to_string())
+                    .width(50.0)
+                    .show_ui(ui, |ui| {
+                        for l in Level::ALL {
+                            let desc = match l {
+                                Level::A => "A — minimum",
+                                Level::AA => "AA — standard (legal target)",
+                                Level::AAA => "AAA — enhanced",
+                            };
+                            ui.selectable_value(&mut self.level, l, desc);
                         }
-                    });
-                if let Some(url) = picked {
-                    self.url = url;
-                    self.focus_url = true;
-                }
-                if clear {
-                    self.recent_urls.clear();
-                    self.recent_urls_changed = true;
-                }
-                let list_busy = self.depth > 1 && self.batch.is_running();
-                let go = ui
-                    .add_enabled(!scanning && !list_busy && !self.url.trim().is_empty(), icons::button(icons::ARROW_RIGHT, "Go").strong())
-                    .on_hover_text("Scan this page (or press Return in the address field)")
-                    .on_disabled_hover_text(if scanning || list_busy { "A scan is already running" } else { "Enter a URL first" });
-                if go.clicked() {
-                    trigger = true;
-                }
-                rest_start = Some(edit.rect.right());
-            }
+                    })
+                    .response
+                    .labelled_by(lvl_label.id);
 
-            let ver_label = ui.label("WCAG:");
-            egui::ComboBox::from_id_salt("wcag-version")
-                .selected_text(self.version.to_string())
-                .width(60.0)
-                .show_ui(ui, |ui| {
-                    for v in Version::ALL {
-                        let desc = match v {
-                            Version::V2_0 => "2.0 (2008, Section 508)",
-                            Version::V2_1 => "2.1 (2018, ADA Title II / EN 301 549)",
-                            Version::V2_2 => "2.2 (2023, latest)",
-                        };
-                        ui.selectable_value(&mut self.version, v, desc);
-                    }
-                })
-                .response
-                .labelled_by(ver_label.id);
-
-            let lvl_label = ui.label("Level:");
-            egui::ComboBox::from_id_salt("wcag-level")
-                .selected_text(self.level.to_string())
-                .width(50.0)
-                .show_ui(ui, |ui| {
-                    for l in Level::ALL {
-                        let desc = match l {
-                            Level::A => "A — minimum",
-                            Level::AA => "AA — standard (legal target)",
-                            Level::AAA => "AAA — enhanced",
-                        };
-                        ui.selectable_value(&mut self.level, l, desc);
-                    }
-                })
-                .response
-                .labelled_by(lvl_label.id);
-
-            let depth_label = ui.label("Depth:");
-            let before = self.depth;
-            egui::ComboBox::from_id_salt("scan-depth")
-                .selected_text(self.depth.to_string())
-                .width(40.0)
-                .show_ui(ui, |ui| {
-                    for d in 1..=batch::MAX_DEPTH {
-                        let desc = match d {
-                            1 => "1 — this page only".to_string(),
-                            2 => "2 — and the pages it links to".to_string(),
-                            n => format!("{n} — and pages up to {} links away", n - 1),
-                        };
-                        ui.selectable_value(&mut self.depth, d, desc);
-                    }
-                })
-                .response
-                .labelled_by(depth_label.id)
-                .on_hover_text(format!(
-                    "How many links deep to scan. Only links to the same site are followed, each page is scanned once, \
-                     and at most {} pages are scanned. Above 1, results are shown as a list of pages.",
-                    batch::MAX_PAGES
-                ));
-            if self.depth != before {
-                self.depth_changed = true;
-            }
-
-            ui.checkbox(&mut self.show_preview, "Preview")
-                .on_hover_text("Show the page preview and HTML source panel, highlighting the selected finding");
-            if ui
-                .checkbox(&mut self.check_links, "Check links")
-                .on_hover_text("Also check every link on the page for broken links (in the background, after the scan)")
-                .changed()
-            {
-                self.check_links_changed = true;
-                if self.check_links {
-                    if matches!(self.state, ScanState::Done(_)) && !self.link_check_started() {
-                        self.start_link_check(ui.ctx());
-                    }
-                } else {
-                    self.cancel_link_check();
+                let depth_label = ui.label("Depth:");
+                let before = self.depth;
+                egui::ComboBox::from_id_salt("scan-depth")
+                    .selected_text(self.depth.to_string())
+                    .width(40.0)
+                    .show_ui(ui, |ui| {
+                        for d in 1..=batch::MAX_DEPTH {
+                            let desc = match d {
+                                1 => "1 — this page only".to_string(),
+                                2 => "2 — and the pages it links to".to_string(),
+                                n => format!("{n} — and pages up to {} links away", n - 1),
+                            };
+                            ui.selectable_value(&mut self.depth, d, desc);
+                        }
+                    })
+                    .response
+                    .labelled_by(depth_label.id)
+                    .on_hover_text(format!(
+                        "How many links deep to scan. Only links to the same site are followed, each page is scanned once, \
+                         and at most {} pages are scanned. Above 1, results are shown as a list of pages.",
+                        batch::MAX_PAGES
+                    ));
+                if self.depth != before {
+                    self.depth_changed = true;
                 }
-            }
-            if let Some(start) = rest_start {
-                let used = ui.min_rect().right() - start;
-                if used > 0.0 && (used - rest_width).abs() > 0.5 {
-                    ui.data_mut(|d| d.insert_temp(rest_id, used));
-                    ui.ctx().request_repaint();
+
+                ui.checkbox(&mut self.show_preview, "Preview")
+                    .on_hover_text("Show the page preview and HTML source panel, highlighting the selected finding");
+                if ui
+                    .checkbox(&mut self.check_links, "Check links")
+                    .on_hover_text("Also check every link on the page for broken links (in the background, after the scan)")
+                    .changed()
+                {
+                    self.check_links_changed = true;
+                    if self.check_links {
+                        if matches!(self.state, ScanState::Done(_)) && !self.link_check_started() {
+                            self.start_link_check(ui.ctx());
+                        }
+                    } else {
+                        self.cancel_link_check();
+                    }
                 }
-            }
-            if scanning {
-                ui.spinner();
-                ui.label("Scanning…");
-            }
-        });
+                if let Some(start) = rest_start {
+                    let used = ui.min_rect().right() - start;
+                    if used > 0.0 && (used - rest_width).abs() > 0.5 {
+                        ui.data_mut(|d| d.insert_temp(rest_id, used));
+                        ui.ctx().request_repaint();
+                    }
+                }
+                if scanning {
+                    ui.spinner();
+                    ui.label("Scanning…");
+                }
+            });
+        }
         if trigger && !self.url.trim().is_empty() {
             if self.depth > 1 {
                 // Following links scans many pages: run it as a list starting from this page.
@@ -1194,6 +1263,9 @@ impl App {
                 report.total(Severity::Warning)
             ));
         });
+        if let Some(note) = &self.reopened {
+            ui.label(RichText::new(format!("Opened from the scan database: {note}")).small().color(pal.muted));
+        }
         // Copy report and Save PDF report sit right after the database note's Show in Finder.
         let copied = &mut self.copied;
         let mut report_buttons = |ui: &mut egui::Ui| {
@@ -1331,7 +1403,8 @@ impl App {
 
     /// The right-hand panel: tabs for the live page preview and the HTML source.
     fn side_panel(&mut self, ui: &mut egui::Ui, frame: &eframe::Frame) {
-        let has_source = matches!(self.state, ScanState::Done(_));
+        // Scans reopened from before the page HTML was saved have no source.
+        let has_source = matches!(&self.state, ScanState::Done(r) if !r.source.text.is_empty());
         // Keep the user's tab choice across rescans; just show the page until source exists.
         let tab = if has_source { self.side_tab } else { SideTab::Page };
         ui.add_space(4.0);
@@ -1342,7 +1415,7 @@ impl App {
             ui.add_enabled_ui(has_source, |ui| {
                 if ui
                     .add(icons::tab(tab == SideTab::Source, icons::CODE, "HTML source"))
-                    .on_disabled_hover_text("Available after a scan completes")
+                    .on_disabled_hover_text("Available after a scan completes. Scans saved before the page's HTML was kept don't have it.")
                     .clicked()
                 {
                     self.side_tab = SideTab::Source;
@@ -1542,6 +1615,7 @@ impl App {
         // It was saved with its list; notes here are about this page only.
         self.saved = None;
         self.pdf_saved = None;
+        self.reopened = None;
         self.url = report.final_url.clone();
         self.rx = None;
         self.cancel_link_check();
@@ -1560,6 +1634,24 @@ impl App {
     }
 
     fn accessibility_ui(&mut self, ui: &mut egui::Ui, frame: &eframe::Frame) {
+        if self.scan_mode == ScanMode::History {
+            egui::Panel::top("controls").show(ui, |ui| self.controls(ui));
+            self.preview.hide();
+            if self.history.stale {
+                let list = match self.db.get_or_insert_with(db::Db::open_default) {
+                    Ok(db) => db.list_scans(),
+                    Err(e) => Err(e.clone()),
+                };
+                self.history.refresh(list);
+            }
+            if let Some(id) = self.history.ui(ui) {
+                match db::default_path() {
+                    Some(path) => self.history.start_open(id, path, ui.ctx()),
+                    None => self.history.refresh(Err("No folder for app data was found.".into())),
+                }
+            }
+            return;
+        }
         // Bigger buttons and controls on this page.
         {
             let style = ui.style_mut();
@@ -1687,6 +1779,9 @@ impl eframe::App for App {
         // Keep polling the scans so they complete even while another tool is shown.
         self.poll(ui.ctx());
         self.poll_pdf_save();
+        if let Some(scan) = self.history.poll_open() {
+            self.open_saved(scan, ui.ctx());
+        }
         self.batch.poll();
         if self.batch.take_finished() {
             self.save_list_run();

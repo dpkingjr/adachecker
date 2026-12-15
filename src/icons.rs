@@ -17,6 +17,7 @@ pub const BROWSER: &str = "\u{E0F4}";
 pub const CARET_DOWN: &str = "\u{E136}";
 pub const CHECK: &str = "\u{E182}";
 pub const CLOCK: &str = "\u{E19A}";
+pub const CLOCK_COUNTER_CLOCKWISE: &str = "\u{E1A0}";
 pub const CODE: &str = "\u{E1BC}";
 pub const COPY: &str = "\u{E1CA}";
 pub const CROSSHAIR: &str = "\u{E1D6}";

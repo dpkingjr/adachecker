@@ -181,6 +181,8 @@ pub struct BatchScan {
     pub saved: Option<Result<i64, String>>,
     /// What happened when a PDF report was last saved.
     pub pdf: Option<Result<std::path::PathBuf, String>>,
+    /// Set when the rows were reopened from the scan database: which scan, and when.
+    loaded_from: Option<String>,
     started: Option<Instant>,
     took: Option<Duration>,
     stopping: bool,
@@ -238,6 +240,21 @@ impl BatchScan {
         self.parsed = links::parse_links(&text);
         self.input = text;
         self.autostart = start;
+    }
+
+    /// Shows a saved list run (reopened from the scan database), unless a scan is running.
+    pub fn load_saved(&mut self, pages: Vec<crate::db::LoadedPage>, version: Version, level: Level, depth: usize, note: String) {
+        if self.is_running() {
+            return;
+        }
+        *self = BatchScan::default();
+        self.rows = pages.into_iter().map(|p| Row { url: p.url, result: Some(p.result), depth: p.depth, found_on: p.found_on }).collect();
+        // The starting pages go back in the list on the left, ready to scan again.
+        self.input = self.rows.iter().filter(|r| r.depth == 1).map(|r| r.url.as_str()).collect::<Vec<_>>().join("\n");
+        self.parsed = links::parse_links(&self.input);
+        self.scanned_as = Some((version, level));
+        self.max_depth = depth.clamp(1, MAX_DEPTH);
+        self.loaded_from = Some(note);
     }
 
     /// Clears the pasted pages and the results, unless a scan is running.
@@ -496,6 +513,9 @@ impl BatchScan {
         }
         if let Some((v, l)) = self.scanned_as {
             ui.label(RichText::new(format!("WCAG {v} Level {l} · {}", depth_text(self.max_depth))).small().color(c.muted));
+        }
+        if let Some(note) = &self.loaded_from {
+            ui.label(RichText::new(format!("Opened from the scan database: {note}")).small().color(c.muted));
         }
         ui.add_space(4.0);
 

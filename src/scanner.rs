@@ -257,6 +257,85 @@ pub fn scan(input: &str, version: Version, level: Level) -> Result<Report, Strin
     })
 }
 
+/// A check run on a page, as saved in the scan database.
+pub struct SavedCheck {
+    pub criterion: String,
+    pub title: String,
+    pub level: Level,
+}
+
+/// A finding as saved in the scan database.
+pub struct SavedFinding {
+    pub criterion: String,
+    pub title: String,
+    pub severity: Severity,
+    pub message: String,
+    pub snippet: Option<String>,
+    /// `Locator::path` of the element, if the finding had one.
+    pub element: Option<String>,
+}
+
+/// A scanned page as saved in the scan database.
+pub struct SavedPage {
+    pub final_url: String,
+    pub status: Option<u16>,
+    pub page_title: Option<String>,
+    pub version: Version,
+    pub level: Level,
+    pub bytes: usize,
+    pub elapsed: Duration,
+    /// The page's HTML; `None` for scans saved before it was kept.
+    pub html: Option<String>,
+    pub checks: Vec<SavedCheck>,
+    pub findings: Vec<SavedFinding>,
+}
+
+/// Rebuilds a saved page's report: the results exactly as saved, with element locations,
+/// source positions and links recovered from the saved HTML (when there is some).
+pub fn rebuild(saved: SavedPage) -> Report {
+    let has_html = saved.html.is_some();
+    let html = saved.html.unwrap_or_default();
+    let doc = Html::parse_document(&html);
+    let source_doc = SourceDoc::new(html);
+    let spans = if has_html { source::map_elements(&doc, &source_doc.tags) } else { Default::default() };
+    let mut findings: std::collections::HashMap<(String, String), Vec<checks::Finding>> = Default::default();
+    for f in saved.findings {
+        let locator = f.element.as_deref().filter(|_| has_html).and_then(|p| checks::find_by_path(&doc, p)).map(|el| {
+            let mut l = checks::locator(el);
+            l.source = spans.get(&l.node).cloned();
+            l
+        });
+        findings
+            .entry((f.criterion, f.title))
+            .or_default()
+            .push(checks::Finding { severity: f.severity, message: f.message, snippet: f.snippet, locator });
+    }
+    let results = saved
+        .checks
+        .into_iter()
+        .map(|c| {
+            let found = findings.remove(&(c.criterion.clone(), c.title.clone())).unwrap_or_default();
+            checks::rule_result(&c.criterion, &c.title, c.level, found)
+        })
+        .collect();
+    let mut links = if has_html { extract_links(&doc, &saved.final_url) } else { Vec::new() };
+    for l in &mut links {
+        l.locator.source = spans.get(&l.locator.node).cloned();
+    }
+    Report {
+        final_url: saved.final_url,
+        status: saved.status,
+        page_title: saved.page_title,
+        version: saved.version,
+        level: saved.level,
+        bytes: saved.bytes,
+        elapsed: saved.elapsed,
+        results,
+        source: Arc::new(source_doc),
+        links,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #[test]

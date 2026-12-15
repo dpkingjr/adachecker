@@ -19,6 +19,11 @@ pub enum Level {
 
 impl Level {
     pub const ALL: [Level; 3] = [Level::A, Level::AA, Level::AAA];
+
+    /// The level named by `s` ("A", "AA", "AAA"), as `Display` writes it.
+    pub fn parse(s: &str) -> Option<Level> {
+        Level::ALL.into_iter().find(|l| l.to_string() == s.trim())
+    }
 }
 
 impl fmt::Display for Level {
@@ -40,6 +45,11 @@ pub enum Version {
 
 impl Version {
     pub const ALL: [Version; 3] = [Version::V2_0, Version::V2_1, Version::V2_2];
+
+    /// The version named by `s` ("2.0", "2.1", "2.2"), as `Display` writes it.
+    pub fn parse(s: &str) -> Option<Version> {
+        Version::ALL.into_iter().find(|v| v.to_string() == s.trim())
+    }
 }
 
 impl fmt::Display for Version {
@@ -221,6 +231,42 @@ const RULES: &[Rule] = &[
 ];
 
 /// Runs every rule that belongs to `version` and is at or below `level`.
+/// A check's fixed details (criterion, title, level, version introduced), found by its
+/// criterion and title, for rebuilding saved results. Checks no longer in the app get their
+/// saved details.
+pub fn rule_result(criterion: &str, title: &str, level: Level, findings: Vec<Finding>) -> RuleResult {
+    match RULES.iter().find(|r| r.criterion == criterion && r.title == title) {
+        Some(r) => RuleResult { criterion: r.criterion, title: r.title, level: r.level, since: r.since, findings },
+        // Rare (a check renamed or removed since the scan): keep the saved text.
+        None => RuleResult {
+            criterion: Box::leak(criterion.to_string().into_boxed_str()),
+            title: Box::leak(title.to_string().into_boxed_str()),
+            level,
+            since: Version::V2_0,
+            findings,
+        },
+    }
+}
+
+/// Finds the element at a `Locator::path` ("html > body:nth-of-type(1) > img:nth-of-type(2)")
+/// in `doc`.
+pub fn find_by_path<'a>(doc: &'a Html, path: &str) -> Option<ElementRef<'a>> {
+    let mut parts = path.split(" > ");
+    let root = doc.root_element();
+    if parts.next()? != root.value().name() {
+        return None;
+    }
+    let mut cur = root;
+    for part in parts {
+        let (name, n) = match part.split_once(":nth-of-type(") {
+            Some((name, rest)) => (name, rest.trim_end_matches(')').parse::<usize>().ok()?),
+            None => (part, 1),
+        };
+        cur = cur.children().filter_map(ElementRef::wrap).filter(|e| e.value().name() == name).nth(n.checked_sub(1)?)?;
+    }
+    Some(cur)
+}
+
 pub fn run(doc: &Html, version: Version, level: Level) -> Vec<RuleResult> {
     let ctx = Ctx::new(doc);
     RULES

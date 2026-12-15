@@ -136,6 +136,7 @@ dependencies = [
  "eframe",
  "ego-tree",
  "egui_extras",
+ "flate2",
  "reqwest",
  "rfd",
  "rusqlite",
